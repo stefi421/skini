@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="sr-Latn">
+<head>
+<meta charset="utf-8">
+<title>Skini</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0a1c22">
+<meta name="description" content="Skidanje videa i zvuka sa YouTube-a u dva dodira.">
+<link rel="icon" href="icon.svg" type="image/svg+xml"><link rel="apple-touch-icon" href="icon.png">
+<style>
+@font-face{font-family:SG;src:url(sgx.woff2) format("woff2");font-weight:400 900;unicode-range:U+0100-02BA,U+1E00-1EFF}
+@font-face{font-family:SG;src:url(sg.woff2) format("woff2");font-weight:400 900;unicode-range:U+0000-00FF,U+2000-206F,U+20AC}
+:root{--ink:#0a1c22;--text:#f3f8f6;--soft:#b5cbcc;--glass:rgba(225,245,243,.09);--sun:#ffc83d;color-scheme:dark}
+*{box-sizing:border-box;margin:0}[hidden]{display:none!important}
+body{min-height:100vh;background:radial-gradient(100% 420px at 50% 0,#17505a,transparent) var(--ink);color:var(--text);font:500 18px/1.5 SG,system-ui,sans-serif;-webkit-text-size-adjust:100%}
+main{max-width:560px;margin:0 auto;padding:calc(28px + env(safe-area-inset-top)) 20px calc(40px + env(safe-area-inset-bottom))}
+.wave{display:flex;align-items:center;justify-content:center;gap:5px;height:84px;margin-bottom:18px}
+.wave i{width:6px;border-radius:3px;background:var(--sun)}
+h1{font-size:34px;line-height:1.12;font-weight:820;letter-spacing:-.03em;text-align:center;text-wrap:balance}
+.lead{text-align:center;color:var(--soft);margin:10px 0 26px}
+nav{display:grid;grid-template-columns:repeat(3,1fr);background:rgba(2,14,18,.45);border-radius:16px;padding:5px;margin-bottom:22px}
+nav button{font:inherit;font-weight:720;color:var(--soft);background:none;border:0;border-radius:12px;min-height:46px;cursor:pointer}
+nav button[aria-selected=true]{background:var(--text);color:var(--ink)}
+ol{list-style:none;padding:0;display:grid;gap:14px;counter-reset:n}
+li{counter-increment:n;background:var(--glass);border-radius:24px;padding:20px}
+h2{font-size:22px;font-weight:780;letter-spacing:-.02em;line-height:1.25;display:flex;gap:12px}
+h2::before{content:counter(n);flex:none;width:32px;height:32px;border-radius:50%;background:var(--text);color:var(--ink);display:grid;place-items:center;font-size:18px}
+li p{color:var(--soft);margin-top:8px}
+.btn{display:block;width:100%;text-align:center;text-decoration:none;font:inherit;font-size:21px;font-weight:800;letter-spacing:-.01em;background:var(--sun);color:var(--ink);border:0;border-radius:18px;padding:17px;margin-top:16px;cursor:pointer}
+.btn:active{transform:scale(.98)}
+:focus-visible{outline:3px solid var(--text);outline-offset:3px}
+details{margin-top:22px;color:var(--soft)}summary{cursor:pointer;font-weight:700;color:var(--text);padding:8px 0}
+details p{margin:8px 0}.copy{background:var(--glass);color:var(--text);font-size:17px;padding:13px}
+.foot{margin-top:30px;font-size:15px;color:var(--soft);text-align:center}
+</style>
+</head>
+<body><main>
+<div class="wave" id="wave" aria-hidden="true"></div>
+<h1 data-t="h"></h1><p class="lead" data-t="lead"></p>
+<nav role="tablist"><button role="tab" data-os="iphone">iPhone</button><button role="tab" data-os="android">Android</button><button role="tab" data-os="windows">Windows</button></nav>
+
+<section data-for="iphone">
+<ol>
+<li><h2 data-t="i1"></h2><p data-t="i1p"></p><a class="btn" href="https://apps.apple.com/app/a-shell-mini/id1543537943" data-t="i1b"></a></li>
+<li><h2 data-t="i2"></h2><p data-t="i2p"></p><a class="btn" id="setup" data-t="i2b"></a></li>
+<li><h2 data-t="use"></h2><p data-t="i3p"></p></li>
+</ol>
+<details><summary data-t="help"></summary><p data-t="h1"></p><p data-t="h2"></p><button class="btn copy" id="copy" data-t="hb"></button><p data-t="h3"></p></details>
+</section>
+
+<section data-for="android">
+<ol>
+<li><h2 data-t="a1"></h2><p data-t="a1p"></p><a class="btn" href="https://ytdlnis.org" data-t="a1b"></a></li>
+<li><h2 data-t="use"></h2><p data-t="a2p"></p></li>
+</ol>
+</section>
+
+<section data-for="windows">
+<ol>
+<li><h2 data-t="w1"></h2><p data-t="w1p"></p><a class="btn" href="Skini.exe" download data-t="w1b"></a></li>
+<li><h2 data-t="w2"></h2><p data-t="w2p"></p></li>
+<li><h2 data-t="use"></h2><p data-t="w3p"></p></li>
+</ol>
+</section>
+<p class="foot" data-t="foot"></p>
+</main>
+<script>
+const T={sr:{h:"Skini video ili zvuk u dva dodira",lead:"Podešavanje se radi samo jednom i traje par minuta.",
+i1:"Instaliraj besplatnu aplikaciju",i1p:"Zove se a-Shell mini. Posle instalacije se vrati na ovu stranicu.",i1b:"Otvori App Store",
+i2:"Uključi Skini",i2p:"Dodirni dugme, pa Open. Sačekaj da se pojavi Skini. Od tada se sam otvara.",i2b:"Uključi Skini",
+use:"Skidaj",i3p:"Kopiraj link u YouTube aplikaciji. Otvori a-Shell mini, dodirni Paste, pa Video ili Audio. Na kraju dodirni Save. Drži aplikaciju otvorenu dok skida.",
+help:"Ne radi dugme „Uključi Skini“?",h1:"Proveri da si ovu stranicu otvorio u Safariju, a ne unutar Vibera ili Instagrama.",h2:"Ako ni tada ne radi, kopiraj ovaj tekst, otvori a-Shell mini, nalepi ga i dodirni Return.",hb:"Kopiraj tekst",h3:"Ako se i dalje ne otvori, pošalji sliku ekrana osobi koja ti je poslala ovaj link.",copied:"Kopirano",
+a1:"Instaliraj besplatnu aplikaciju",a1p:"Za Android već postoji gotova aplikacija YTDLnis. Nije naša, ali radi isto. Ako telefon pita, dozvoli instalaciju iz pregledača.",a1b:"Otvori YTDLnis",
+a2p:"U YouTube aplikaciji dodirni Share, pa YTDLnis, pa Download. Ne moraš ništa da kopiraš.",
+w1:"Skini program",w1p:"Nema instalacije. To je samo jedan fajl.",w1b:"Skini za Windows",
+w2:"Otvori Skini.exe",w2p:"Ako Windows prikaže plavi prozor, klikni More info, pa Run anyway. Pojavi se jer program nije plaćeno potpisan. Prvi put sačekaj da se sve pripremi.",
+w3p:"Kopiraj link sa YouTube-a i vrati se u Skini. Klikni Video ili Audio. Kad je gotovo, klikni Play.",
+foot:"Skidaj samo svoje klipove i one za koje imaš dozvolu."},
+en:{h:"Save a video or its sound in two taps",lead:"You set this up once. It takes a few minutes.",
+i1:"Install the free app",i1p:"It's called a-Shell mini. Come back to this page once it's installed.",i1b:"Open the App Store",
+i2:"Turn on Skini",i2p:"Tap the button, then Open. Wait for Skini to appear. After that it opens by itself.",i2b:"Turn on Skini",
+use:"Download",i3p:"Copy a link in the YouTube app. Open a-Shell mini, tap Paste, then Video or Audio. Tap Save at the end. Keep the app open while it downloads.",
+help:"“Turn on Skini” doesn't work?",h1:"Check that this page is open in Safari, not inside Viber or Instagram.",h2:"If it still doesn't work, copy this text, open a-Shell mini, paste it and tap Return.",hb:"Copy the text",h3:"If it still won't open, send a screenshot to the person who gave you this link.",copied:"Copied",
+a1:"Install the free app",a1p:"Android already has a ready-made app called YTDLnis. It isn't ours, but it does the same job. If your phone asks, allow installing from the browser.",a1b:"Open YTDLnis",
+a2p:"In the YouTube app, tap Share, then YTDLnis, then Download. There's nothing to copy.",
+w1:"Download the program",w1p:"There's nothing to install. It's a single file.",w1b:"Download for Windows",
+w2:"Open Skini.exe",w2p:"If Windows shows a blue window, click More info, then Run anyway. It appears because the program has no paid signature. The first time, wait while everything gets ready.",
+w3p:"Copy a link on YouTube and go back to Skini. Click Video or Audio. When it's done, click Play.",
+foot:"Only download your own videos and ones you have permission for."}};
+const sr=navigator.languages.some(l=>/^(sr|bs|hr|sh|me|cnr)/i.test(l)),t=T[sr?"sr":"en"];
+document.documentElement.lang=sr?"sr-Latn":"en";
+for(const e of document.querySelectorAll("[data-t]"))e.textContent=t[e.dataset.t];
+for(let i=0;i<31;i++){const b=document.createElement("i"),h=.16+.84*Math.abs(Math.sin(i*1.9)*.55+Math.sin(i*.73)*.45)*Math.sin(Math.PI*(i/30*.86+.07));b.style.height=h*100+"%";b.style.opacity=.3+h*.7;wave.append(b)}
+// Jedna komanda: preuzmi skini.py u Documents i pokreni ga. Dalje se sam otvara.
+const cmd=`python3 -c "import os,runpy,urllib.request as u;p=os.path.expanduser('~/Documents/skini.py');d=u.urlopen('${new URL("skini.py",location.href)}').read();open(p,'wb').write(d);runpy.run_path(p,run_name='__main__')"`;
+setup.href="ashellmini:"+encodeURIComponent(cmd);
+copy.onclick=async()=>{try{await navigator.clipboard.writeText(cmd)}catch{const a=document.createElement("textarea");a.value=cmd;document.body.append(a);a.select();document.execCommand("copy");a.remove()}copy.textContent=t.copied;setTimeout(()=>copy.textContent=t.hb,1800)};
+const show=os=>{for(const s of document.querySelectorAll("[data-for]"))s.hidden=s.dataset.for!==os;for(const b of document.querySelectorAll("nav button"))b.setAttribute("aria-selected",b.dataset.os===os)};
+for(const b of document.querySelectorAll("nav button"))b.onclick=()=>show(b.dataset.os);
+const ua=navigator.userAgent;show(/android/i.test(ua)?"android":/iphone|ipad|ipod/i.test(ua)||(/mac/i.test(ua)&&navigator.maxTouchPoints>1)?"iphone":"windows");
+</script>
+</body></html>

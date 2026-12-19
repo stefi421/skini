@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Skini</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0a1c22">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="app.css">
+</head>
+<body class="empty">
+<div class="glow" aria-hidden="true"><i id="glowA"></i><i id="glowB"></i></div>
+<main>
+  <section id="setup" class="setup" role="status" hidden>
+    <p id="setupText"></p><button id="setupRetry" class="small" hidden>Try again</button>
+    <div class="track"><i id="setupBar"></i></div>
+  </section>
+
+  <form id="form" novalidate>
+    <div class="intro" aria-hidden="true"><div id="wave" class="wave"></div></div>
+    <div class="top"><div class="link">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 14a4.5 4.5 0 0 0 6.6.4l3-3a4.5 4.5 0 0 0-6.4-6.4l-1.2 1.2M14 10a4.5 4.5 0 0 0-6.6-.4l-3 3a4.5 4.5 0 0 0 6.4 6.4l1.2-1.2"/></svg>
+      <input id="url" type="text" placeholder="Paste a YouTube link" aria-label="YouTube link" autocomplete="off" spellcheck="false" autofocus>
+      <button type="button" id="clear" class="x" aria-label="Clear link" hidden><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+      <button type="button" id="paste">Paste</button>
+    </div>
+    <button type="button" id="phone" class="phone" aria-label="Use on your phone" title="Use on your phone"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8.500 2.500h7a2 2 0 0 1 2 2v15a2 2 0 0 1-2 2h-7a2 2 0 0 1-2-2v-15a2 2 0 0 1 2-2zM11 18.500h2"/></svg></button></div>
+    <p id="msg" class="msg" role="alert"></p>
+    <p class="tip" id="tip">Copy a link on YouTube and come back here. It pastes itself.</p>
+
+    <div class="reveal"><div class="work">
+      <div class="left">
+        <div id="pic" class="pic">
+          <div class="whole"></div><div class="bars" aria-hidden="true"></div>
+          <span id="time" class="time"></span>
+        </div>
+        <div class="name"><h1 id="title"></h1><p id="channel"></p></div>
+        <div id="cut" class="cut">
+          <div class="rail"><i id="fill"></i>
+            <input type="range" id="r0" min="0" step="1" aria-label="Clip start"><input type="range" id="r1" min="0" step="1" aria-label="Clip end">
+          </div>
+          <div class="cutrow"><label>From <input id="t0" inputmode="numeric"></label><label>to <input id="t1" inputmode="numeric"></label><span id="cutInfo"></span><button type="button" id="cutReset" class="link2" hidden>Use full video</button></div>
+        </div>
+      </div>
+
+      <div class="easy">
+        <button type="button" id="easyVideo" class="pickBig"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6.500A2.500 2.500 0 0 1 6.500 4h11A2.500 2.500 0 0 1 20 6.500v11a2.500 2.500 0 0 1-2.500 2.500h-11A2.500 2.500 0 0 1 4 17.500zM10 8.800v6.400l5.200-3.200z"/></svg><span>Video</span><small>Picture and sound</small></button>
+        <button type="button" id="easyAudio" class="pickBig"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10v4M8 7v10M12 4v16M16 8v8M20 10.500v3"/></svg><span>Audio</span><small>Sound only</small></button>
+      </div>
+      <div class="panel">
+        <div id="modes" class="seg big" role="radiogroup" aria-label="What to download"></div>
+        <fieldset id="fbox"><legend>Format</legend><div id="formats" class="seg"></div></fieldset>
+        <fieldset id="qbox"><legend>Quality</legend><div id="qualities" class="grid"></div></fieldset>
+        <p id="hint" class="hint"></p>
+        <div class="folder"><label for="folder">Save to</label><select id="folder"></select></div>
+        <button id="go" class="go"><span id="goText"></span><small id="goSize"></small></button>
+      </div>
+    </div></div>
+  </form>
+
+  <p class="swap"><button type="button" id="swap" class="link2"></button></p>
+
+  <section id="jobs" hidden>
+    <header><h2>Downloads</h2><button id="clearDone" class="link2" hidden>Clear finished</button></header>
+    <p id="saveTip" class="hint" hidden>To put a video in Photos: tap Save, open it from your browser's downloads, then choose Share and Save Video.</p>
+    <div id="list"></div>
+  </section>
+</main>
+<dialog id="pair" aria-labelledby="pairTitle">
+  <button id="pairClose" class="small ic" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+  <div id="qr" class="qr"></div>
+  <div class="pairText">
+    <h2 id="pairTitle">Skini on your phone</h2>
+    <ol><li>Connect your phone to the same Wi-Fi as this PC.</li><li>Point the phone's camera at the code and open the link.</li><li>Keep Skini open here while you use it.</li></ol>
+    <p id="pairNote">If Windows asks about network access, click Allow.</p>
+    <button id="pairOff" class="link2">Turn off phone access</button>
+  </div>
+</dialog>
+<script src="qr.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
