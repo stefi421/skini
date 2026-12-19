@@ -36,7 +36,9 @@ type Settings struct {
 	Mode  string `json:"mode"`
 	Video Choice `json:"video"`
 	Audio Choice `json:"audio"`
-	Full  bool   `json:"full"` // svi izbori; inače samo dva dugmeta
+	// AtOnce je koliko se klipova skida istovremeno.
+	AtOnce int  `json:"atOnce"`
+	Full   bool `json:"full"` // svi izbori; inače samo dva dugmeta
 }
 
 type App struct {
@@ -47,7 +49,8 @@ type App struct {
 	tools     Tools
 	jobs      []*Job
 	infos     map[string]*infoEntry
-	slots     chan struct{}
+	nextOrder int
+	nextDone  int
 	version   atomic.Int64
 	clients   atomic.Int32
 	nextID    int
@@ -85,7 +88,7 @@ func in(s string, opts ...string) bool {
 }
 
 func (a *App) loadSettings() {
-	def := Settings{Mode: "video",
+	def := Settings{Mode: "video", AtOnce: 3,
 		Video: Choice{Quality: "1080", Format: "mp4", Folder: knownFolder("downloads")},
 		Audio: Choice{Quality: "320", Format: "mp3", Folder: knownFolder("downloads")}}
 	s := def
@@ -94,6 +97,9 @@ func (a *App) loadSettings() {
 	}
 	if !in(s.Mode, "video", "audio") {
 		s.Mode = "video"
+	}
+	if s.AtOnce < 1 || s.AtOnce > maxAtOnce {
+		s.AtOnce = 3
 	}
 	if !validChoice(s.Video, false) {
 		s.Video = def.Video
@@ -229,6 +235,44 @@ func (a *App) routes(port int, phoneKey string) http.Handler {
 		}
 		reply(w, e.summary())
 	})
+	api("GET /api/playlist", func(w http.ResponseWriter, r *http.Request) {
+		p, err := a.playlist(r.Context(), r.URL.Query().Get("list"))
+		if err != nil {
+			fail(w, err.Error())
+			return
+		}
+		reply(w, p)
+	})
+	// Otkaži sve ili ponovi sve neuspele, samo u okviru liste koju taj ekran vidi.
+	each := func(path string, fn func(*Job)) {
+		api(path, func(w http.ResponseWriter, r *http.Request) {
+			a.mu.Lock()
+			list := append([]*Job{}, a.jobs...)
+			a.mu.Unlock()
+			for i := len(list) - 1; i >= 0; i-- {
+				if !phone || list[i].Phone {
+					fn(list[i])
+				}
+			}
+			reply(w, true)
+		})
+	}
+	each("POST /api/cancelall", func(j *Job) {
+		a.mu.Lock()
+		stop, on := j.cancel, j.active()
+		a.mu.Unlock()
+		if on && stop != nil {
+			stop()
+		}
+	})
+	each("POST /api/retryall", func(j *Job) {
+		a.mu.Lock()
+		failed := j.State == "greska"
+		a.mu.Unlock()
+		if failed {
+			_ = a.retry(j)
+		}
+	})
 	api("POST /api/download", func(w http.ResponseWriter, r *http.Request) {
 		var q struct {
 			URL, Mode, Title string
@@ -312,7 +356,7 @@ func (a *App) routes(port int, phoneKey string) http.Handler {
 	} else {
 		api("POST /api/settings", func(w http.ResponseWriter, r *http.Request) {
 			var s Settings
-			if json.NewDecoder(r.Body).Decode(&s) != nil || !in(s.Mode, "video", "audio") || !validChoice(s.Video, false) || !validChoice(s.Audio, true) {
+			if json.NewDecoder(r.Body).Decode(&s) != nil || !in(s.Mode, "video", "audio") || s.AtOnce < 1 || s.AtOnce > maxAtOnce || !validChoice(s.Video, false) || !validChoice(s.Audio, true) {
 				fail(w, "Those settings aren't valid.")
 				return
 			}
@@ -441,7 +485,7 @@ func main() {
 	}
 	buf := make([]byte, 24)
 	_, _ = rand.Read(buf)
-	a := &App{dir: dir, token: hex.EncodeToString(buf), infos: map[string]*infoEntry{}, slots: make(chan struct{}, 3), jobs: []*Job{}}
+	a := &App{dir: dir, token: hex.EncodeToString(buf), infos: map[string]*infoEntry{}, jobs: []*Job{}}
 	a.loadSettings()
 	first := a.settings
 

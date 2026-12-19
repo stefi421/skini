@@ -18,7 +18,8 @@ WEB = {}  # @@WEB@@
 
 TOKEN = secrets.token_hex(16)
 lock = threading.RLock()
-jobs, infos, work, shell = [], {}, queue.Queue(), queue.Queue()
+jobs, infos, shell = [], {}, queue.Queue()
+at_once = 2  # koliko se skida istovremeno
 tools = {"ready": False, "error": "", "progress": 0, "doneMB": 0, "totalMB": 0}
 yt_dlp = None
 
@@ -160,6 +161,8 @@ ERRORS = (
     ("video unavailable", "This video isn't available. Check that it opens on YouTube."),
     ("no space left", "There isn't enough space on your phone."),
     ("libmp3lame", "MP3 isn't available on this phone. Choose M4A instead."),
+    ("command not found", "The converter isn't available. Update a-Shell mini in the App Store."),
+    ("filenotfounderror", "The converter isn't available. Update a-Shell mini in the App Store."),
     ("ffmpeg not found", "The converter isn't available. Update a-Shell mini in the App Store."),
     ("getaddrinfo", "You're offline. Check your connection and try again."),
     ("nodename nor servname", "You're offline. Check your connection and try again."),
@@ -303,7 +306,8 @@ def valid(q):
     return out if ok and math.isfinite(s) and math.isfinite(e) and s >= 0 and (e > s or (e == 0 and s == 0)) else None
 
 
-next_id = 0
+next_id = next_order = next_done = 0
+MAX_AT_ONCE = 3
 
 
 def add_job(q):
@@ -314,26 +318,75 @@ def add_job(q):
     with lock:
         next_id += 1
         j = {"id": next_id, "video": vid, "mode": q["mode"], "title": str(q.get("title") or "")[:300], "detail": "", "state": "ceka",
-             "progress": 0, "speed": 0, "eta": 0, "size": 0, "file": "", "folder": "", "error": "", "phone": True, "choice": c, "stop": False}
+             "progress": 0, "speed": 0, "eta": 0, "size": 0, "file": "", "folder": "", "error": "", "phone": True, "choice": c, "stop": False, "finished": 0, "order": 0, "running": False}
         j["detail"] = detail(j)
         jobs.insert(0, j)
-    work.put(j)
+        enqueue(j)
 
 
-def pump():
-    """iOS komande (meni za deljenje, nalepi) idu samo iz glavne niti."""
-    if threading.current_thread() is not threading.main_thread():
-        return
+def enqueue(j):
+    global next_order
+    with lock:
+        next_order += 1
+        j.update(order=next_order, state="ceka", stop=False, error="", progress=0, speed=0, eta=0, finished=0)
+    threading.Thread(target=do_job, args=(j,), daemon=True).start()
+
+
+def turn(j):
+    """Ko je prvi dodat, prvi i kreće. Sledećem se klip čita unapred."""
+    read = False
+    while True:
+        if j["stop"]:
+            raise Cancelled
+        with lock:
+            running = sum(x["running"] for x in jobs)
+            ahead = sum(not x["running"] and x["state"] == "ceka" and x["order"] < j["order"] for x in jobs)
+            if ahead < at_once - running:
+                j["running"] = True
+                return
+        if not read and ahead < 1:
+            read = True
+            get_info(j["video"])
+        time.sleep(0.1)
+
+
+class Meter:
+    """Jedna brzina i jedno preostalo vreme za sliku i zvuk zajedno, bez skakanja."""
+
+    def __init__(self):
+        self.total = self.rate = self.eta = self.at = self.samples = 0
+        self.last = None
+
+    def add(self, done, now=None):
+        now = now or time.monotonic()
+        if self.last is None:
+            self.last, self.at = now, done
+            return
+        dt = now - self.last
+        if dt < 1:
+            return
+        raw = max(0, done - self.at) / dt
+        self.last, self.at, self.samples = now, done, self.samples + 1
+        self.rate = raw if self.samples == 1 else self.rate + (raw - self.rate) * (1 - math.exp(-dt / 4))
+        if self.rate <= 0 or self.total <= 0:
+            return
+        left = max(0, self.total - done) / self.rate
+        want = max(0, self.eta - dt)
+        self.eta = want + (left - want) * (1 - math.exp(-dt / 5)) if self.eta else left
+
+
+def pump(wait=0):
+    """iOS komande (ffmpeg, meni za deljenje, nalepi) idu samo iz glavne niti, jedna po jedna."""
     while True:
         try:
-            cmd, out = shell.get_nowait()
+            cmd, out = shell.get(timeout=wait) if wait else shell.get_nowait()
         except queue.Empty:
             return
         try:
             r = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-            out.put((r.returncode, (r.stdout or b"").decode("utf-8", "replace")))
+            out.put((r.returncode, (r.stdout or b"").decode("utf-8", "replace"), (r.stderr or b"").decode("utf-8", "replace")))
         except Exception as e:
-            out.put((1, str(e)))
+            out.put((1, "", f"{type(e).__name__}: {e}"))
 
 
 def run_shell(*cmd, timeout=60):
@@ -346,124 +399,160 @@ def run_shell(*cmd, timeout=60):
 
 
 def choose(j, d):
+    """Pravila izbora i naziv kvaliteta."""
     c = j["choice"]
     if j["mode"] == "audio":
-        fmt = {"m4a": "ba[ext=m4a]/ba[acodec^=mp4a]/ba/b"}.get(c["format"], "ba/b")
-        pp = {"key": "FFmpegExtractAudio", "preferredcodec": c["format"]}
-        if c["format"] == "mp3":
-            pp["preferredquality"] = c["quality"]
-        return {"format": fmt, "format_sort": ["lang"], "postprocessors": [pp]}, None
+        return "ba[ext=m4a]/ba[acodec^=mp4a]/ba/b" if c["format"] == "m4a" else "ba/b", ["lang"], None
     fs = phone_formats(d)
     if not fs:
         raise Problem("YouTube offers no picture for this one. Switch to Audio and download it again.")
     under = [f for f in fs if step(f) <= int(c["quality"])]
     best = max(under, key=lambda f: (step(f), short_side(f))) if under else min(fs, key=lambda f: (step(f), short_side(f)))
     avc = "[vcodec^=avc]" if fs[0]["vcodec"].startswith("avc") else ""
-    return {"format": f"bv*{avc}+ba[ext=m4a]/bv*{avc}+ba[acodec^=mp4a]/b{avc}/bv*{avc}+ba/bv*+ba/b", "merge_output_format": "mp4",
-            "format_sort": ["lang", f"res:{short_side(best)}", "fps", "acodec:aac"],
-            "postprocessors": [{"key": "FFmpegVideoRemuxer", "preferedformat": "mp4"}]}, f"{step(best) or short_side(best)}p"
+    return (f"bv*{avc}+ba[ext=m4a]/bv*{avc}+ba[acodec^=mp4a]/b{avc}/bv*{avc}+ba/bv*+ba/b",
+            ["lang", f"res:{short_side(best)}", "fps", "acodec:aac"], f"{step(best) or short_side(best)}p")
 
 
-def attempt(j):
+def attempt(j, tmp):
     j.update(state="cita", progress=0, speed=0, eta=0)
     e = get_info(j["video"])
     while not e.done.wait(0.1):
-        pump()
         if j["stop"]:
             raise Cancelled
     if e.err:
         raise Problem(e.err)
     d = e.data
-    opts, label = choose(j, d)
-    c, name = j["choice"], clean(d.get("title"))
+    rule, sort, label = choose(j, d)
+    c, name, dur = j["choice"], clean(d.get("title")), d.get("duration") or 0
     if label:
         name += " " + label
-    dur = d.get("duration") or 0
     if c["end"]:
         if dur and c["start"] >= dur:
             raise Problem("The clip starts after the video ends.")
         name += f" from {clock(c['start'], '.')} to {clock(c['end'], '.')}"
     j.update(title=d.get("title") or j["title"], detail=detail(j, label), state="skida")
-    stage = {"n": 0, "fmt": None}
 
-    def hook(p):
-        pump()
-        if j["stop"]:
-            raise Cancelled
-        if p["status"] != "downloading":
-            return
-        f = (p.get("info_dict") or {}).get("format_id")
-        if f != stage["fmt"]:
-            stage.update(n=stage["n"] + 1, fmt=f)
-        total = p.get("total_bytes") or p.get("total_bytes_estimate") or 0
-        lo, hi = (0, .9) if stage["n"] < 2 else (.9, .97)
-        if total:
-            j["progress"] = max(j["progress"], lo + (hi - lo) * min(1, (p.get("downloaded_bytes") or 0) / total))
-        j.update(speed=p.get("speed") or 0, eta=p.get("eta") or 0)
+    def fresh():
+        return json.loads(json.dumps(d))
 
-    def after(p):
-        pump()
-        if j["stop"]:
-            raise Cancelled
-        j.update(state="obradjuje", progress=max(j["progress"], .97), speed=0, eta=0)
+    with yt_dlp.YoutubeDL(options(format=rule, format_sort=sort)) as y:
+        picked = y.process_ie_result(fresh(), download=False)
+    parts = picked.get("requested_formats") or [picked]
+    shutil.rmtree(tmp, ignore_errors=True)
+    os.makedirs(tmp)
+    m, sizes, files = Meter(), [size_of(f, dur) for f in parts], []
 
-    shutil.rmtree(TMP, ignore_errors=True)
-    os.makedirs(TMP)
-    opts = options(outtmpl=os.path.join(TMP, "klip.%(ext)s"), progress_hooks=[hook], postprocessor_hooks=[after], nopart=True, overwrites=True,
-                   http_chunk_size=10 << 20, concurrent_fragment_downloads=4, updatetime=False, **opts)
-    with yt_dlp.YoutubeDL(opts) as y:
-        res = y.process_ie_result(json.loads(json.dumps(d)), download=True)
-    src = res["requested_downloads"][0]["filepath"]
-    if c["end"]:
-        src = trim(j, src, c["start"], None if dur and c["end"] >= math.floor(dur) else c["end"])
+    for n, f in enumerate(parts):
+        def hook(p, n=n):
+            if j["stop"]:
+                raise Cancelled
+            if p["status"] != "downloading":
+                return
+            got = p.get("downloaded_bytes") or 0
+            sizes[n] = max(p.get("total_bytes") or p.get("total_bytes_estimate") or sizes[n], got)
+            m.total, done = sum(sizes), sum(sizes[:n]) + got
+            if m.total:
+                j["progress"] = max(j["progress"], .97 * min(1, done / m.total))
+                m.add(done)
+                if m.samples >= 2:
+                    j.update(speed=m.rate, eta=m.eta)
+
+        path = os.path.join(tmp, f"deo{n}")
+        opts = options(format=f["format_id"], outtmpl=path, progress_hooks=[hook], fixup="never", nopart=True, overwrites=True,
+                       http_chunk_size=10 << 20, concurrent_fragment_downloads=4, updatetime=False)
+        with yt_dlp.YoutubeDL(opts) as y:
+            y.process_ie_result(fresh(), download=True)
+        if not os.path.exists(path):
+            raise Problem("The file wasn't created. Try again.")
+        files.append(path)
+    j.update(state="obradjuje", progress=max(j["progress"], .97), speed=0, eta=0)
+    src = finish(j, parts, files, tmp, None if dur and c["end"] >= math.floor(dur) else c["end"])
     if j["stop"]:
         raise Cancelled
     os.makedirs(DONE, exist_ok=True)
     ext, n = os.path.splitext(src)[1], 1
-    while os.path.exists(dst := os.path.join(DONE, name + (f" ({n})" if n > 1 else "") + ext)):
-        n += 1
-    os.replace(src, dst)
+    with lock:  # dva ista imena ne smeju da se pregaze
+        while os.path.exists(dst := os.path.join(DONE, name + (f" ({n})" if n > 1 else "") + ext)):
+            n += 1
+        os.replace(src, dst)
     j.update(file=dst, size=os.path.getsize(dst))
 
 
-def trim(j, src, start, end):
-    j.update(state="obradjuje", progress=max(j["progress"], .97), speed=0, eta=0)
-    out = os.path.join(TMP, "isecak" + os.path.splitext(src)[1])
-    cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-ss", f"{start:.2f}"]
-    if end is not None:
-        cmd += ["-to", f"{end:.2f}"]
-    r = subprocess.run([*cmd, "-i", src, "-map", "0", "-c", "copy", out], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    if not os.path.exists(out) or os.path.getsize(out) < 100:
-        raise Problem("The clip couldn't be cut. Download the full video instead.") from RuntimeError((r.stderr or b"").decode("utf-8", "replace"))
+def finish(j, parts, files, tmp, end):
+    """Jedan prolaz kroz ffmpeg: spajanje, sečenje i pretvaranje zajedno."""
+    c, out = j["choice"], os.path.join(tmp, "gotovo." + j["choice"]["format"])
+    cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y"]
+    for f in files:
+        if c["end"]:
+            cmd += ["-ss", f"{c['start']:.2f}"] + (["-to", f"{end:.2f}"] if end is not None else [])
+        cmd += ["-i", f]
+    aac = any((f.get("acodec") or "").startswith("mp4a") or f.get("ext") == "m4a" or (f.get("vcodec") == "none" and not f.get("acodec")) for f in parts)
+    if j["mode"] == "video":
+        cmd += ["-map", "0:v:0", "-map", "1:a:0" if len(files) > 1 else "0:a:0?", "-c:v", "copy"]
+    else:
+        cmd += ["-map", "0:a:0", "-vn"]
+    if c["format"] == "mp3":
+        cmd += ["-c:a", "libmp3lame", "-b:a", c["quality"] + "k"]
+    elif c["format"] == "wav":
+        cmd += ["-c:a", "pcm_s16le"]
+    else:
+        cmd += (["-c:a", "copy"] + (["-copypriorss", "0"] if c["end"] and j["mode"] == "audio" else [])) if aac else ["-c:a", "aac", "-b:a", "192k"]
+        cmd += ["-movflags", "+faststart"]
+    code, _, err = run_shell(*cmd, out, timeout=3600)
+    if not os.path.exists(out) or os.path.getsize(out) < 100 or (code and err.strip()):
+        raise RuntimeError("converter: " + (err.strip() or f"code {code}"))
     return out
 
 
 def do_job(j):
-    if j["stop"]:
-        j["state"] = "otkazano"
-        return
-    for again in (True, False):
-        try:
-            attempt(j)
-            j.update(state="gotovo", progress=1)
-        except BaseException as e:
-            if j["stop"] or isinstance(e, Cancelled):
-                j["state"] = "otkazano"
-            elif again and not isinstance(e, Problem) and re.search(r"HTTP Error 403|Requested format|[Ee]xtract", str(e)):
+    global next_done
+    tmp = os.path.join(TMP, str(j["id"]))
+    try:
+        turn(j)
+        for again in (True, False):
+            try:
+                attempt(j, tmp)
+                if not j["stop"]:
+                    j.update(state="gotovo", progress=1)
+                break
+            except Exception as e:
+                if j["stop"] or isinstance(e, Cancelled):
+                    raise Cancelled from None
                 with lock:
-                    infos.pop(j["video"], None)  # linkovi ističu, uzmi sveže
-                continue
-            else:
-                if not isinstance(e, Problem):
-                    traceback.print_exc()
-                with lock:
-                    infos.pop(j["video"], None)
-                j.update(state="greska", error=explain(e))
-            if isinstance(e, KeyboardInterrupt):
+                    infos.pop(j["video"], None)  # linkovi ističu, sledeći put uzmi sveže
+                if again and not isinstance(e, Problem) and re.search(r"HTTP Error 403|Requested format|[Ee]xtract", str(e)):
+                    continue
                 raise
-        break
-    j.update(speed=0, eta=0)
-    shutil.rmtree(TMP, ignore_errors=True)
+    except Cancelled:
+        j["state"] = "otkazano"
+    except Exception as e:
+        if not isinstance(e, Problem):
+            traceback.print_exc()
+        j.update(state="greska", error=explain(e))
+    finally:
+        with lock:
+            next_done += 1
+            j.update(running=False, speed=0, eta=0, finished=next_done)
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def playlist(pid):
+    if not re.fullmatch(r"[\w-]{10,80}", pid or "", re.ASCII):
+        raise Problem("That playlist link isn't complete. Copy it again from YouTube.")
+    while not tools["ready"]:
+        if tools["error"]:
+            raise Problem(tools["error"])
+        time.sleep(0.15)
+    try:
+        with yt_dlp.YoutubeDL(options(extract_flat=True, playlistend=200) | {"noplaylist": False}) as y:
+            p = y.sanitize_info(y.extract_info("https://www.youtube.com/playlist?list=" + pid, download=False))
+    except Exception:
+        raise Problem("This playlist didn't open. It may be private, or a mix that YouTube makes just for you.") from None
+    items = [{"id": e["id"], "title": e.get("title") or "", "channel": e.get("channel") or "", "duration": e.get("duration") or 0}
+             for e in p.get("entries") or [] if re.fullmatch(r"[\w-]{11}", e.get("id") or "", re.ASCII) and not (e.get("title") or "").startswith(("[Private", "[Deleted"))]
+    if not items:
+        raise Problem("There's nothing to download in this playlist.")
+    return {"title": p.get("title") or "", "items": items}
 
 
 # ---------- ekran ----------
@@ -481,7 +570,7 @@ def api(path, q):
         return {"phone": True, "local": True}
     if path == "state":
         with lock:
-            return {"tools": tools, "jobs": [{k: v for k, v in j.items() if k not in ("choice", "stop", "file")} for j in jobs]}
+            return {"tools": tools, "jobs": [{k: v for k, v in j.items() if k not in ("choice", "stop", "file", "order", "running")} for j in jobs]}
     if path == "title":
         vid = video_id(q.get("url"))
         try:
@@ -496,19 +585,31 @@ def api(path, q):
         if e.err:
             raise Problem(e.err)
         return summary(e.data)
-    if path == "download":
+    if path == "playlist":
+        return playlist(q.get("list"))
+    if path == "atonce":
+        global at_once
+        n = q.get("n")
+        if not isinstance(n, int) or not 1 <= n <= MAX_AT_ONCE:
+            raise Problem("That request isn't valid.")
+        at_once = n
+    elif path in ("cancelall", "retryall"):
+        with lock:
+            for j in reversed(jobs):
+                if path == "cancelall" and j["state"] in ACTIVE:
+                    j["stop"] = True
+                elif path == "retryall" and j["state"] == "greska":
+                    enqueue(j)
+    elif path == "download":
         add_job(q)
     elif path == "cancel":
         j = find(q)
         j["stop"] = True
-        if j["state"] == "ceka":
-            j["state"] = "otkazano"
     elif path == "retry":
         j = find(q)
         with lock:
             if j["state"] in ("greska", "otkazano"):
-                j.update(state="ceka", stop=False, error="", progress=0)
-                work.put(j)
+                enqueue(j)
     elif path in ("remove", "clear"):
         one = find(q) if path == "remove" else None
         with lock:
@@ -673,12 +774,7 @@ def main():
     threading.Thread(target=prepare, daemon=True).start()
     show(url)
     while True:
-        pump()
-        try:
-            j = work.get(timeout=0.15)
-        except queue.Empty:
-            continue
-        do_job(j)
+        pump(0.15)
 
 
 if __name__ == "__main__":

@@ -18,7 +18,10 @@ let FORMATS = {
 let VQ = [["best", "Best"], ["2160", "4K"], ["1440", "1440p"], ["1080", "1080p"], ["720", "720p"], ["480", "480p"], ["360", "360p"]];
 const AQ = ["320", "256", "192", "128"];
 
-let S, folders = [], links = [], info = null, seq = 0, cut = null, lastClip = "";
+// items su klipovi spremni za skidanje; sent znači da su već poslati, pa sledeći link počinje novu grupu.
+let S, folders = [], items = [], sent = false, listId = "", info = null, seq = 0, cut = null, lastClip = "";
+const titles = new Map(); // nazivi klipova koji još čekaju red
+const watch = id => "https://www.youtube.com/watch?v=" + id;
 const ICON = {
   video: "M4 6.5A2.5 2.5 0 0 1 6.500 4h11A2.5 2.5 0 0 1 20 6.500v11a2.5 2.5 0 0 1-2.500 2.500h-11A2.5 2.5 0 0 1 4 17.500zM10 8.800v6.400l5.200-3.200z",
   audio: "M4 10v4M8 7v10M12 4v16M16 8v8M20 10.500v3", close: "M6 6l12 12M18 6L6 18", folder: "M3.500 7a2 2 0 0 1 2-2h4l2 2.500h7a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z",
@@ -65,7 +68,7 @@ function slide(box, opts, value) {
 
 const part = () => cut && info ? (cut[1] - cut[0]) / info.duration : 1;
 function estimate() {
-  if (!info || links.length !== 1) return 0;
+  if (!info || items.length !== 1) return 0;
   return wholeSize() * part();
 }
 function wholeSize() {
@@ -108,9 +111,11 @@ function drawInfo() {
   if (cut && LOCAL) h = "Downloads the whole thing first, then cuts it. Use Wi-Fi for long videos.";
   else if (cut && S.mode === "video") h = "Clips keep the original quality and may start a second or two early.";
   $("hint").textContent = h;
-  const n = links.length, e = estimate();
-  $("goText").textContent = n > 1 ? `Download all (${n})` : cut ? "Download clip" : S.mode === "audio" ? "Download audio" : "Download video";
+  const n = items.length, e = estimate();
+  $("goText").textContent = n > 1 ? `Download all ${n}` : cut ? "Download clip" : S.mode === "audio" ? "Download audio" : "Download video";
   $("goSize").textContent = e ? "about " + size(e) : "";
+  $("easyV").textContent = n > 1 ? `All ${n}, picture and sound` : "Picture and sound";
+  $("easyA").textContent = n > 1 ? `All ${n}, sound only` : "Sound only";
 }
 function drawFolder() {
   const sel = $("folder"), p = cur().folder, opts = folders.map(f => new Option(f.name, f.path));
@@ -126,17 +131,21 @@ function drawMode() {
   $("swap").textContent = S.full ? "Simple view" : "More options";
 }
 $("swap").onclick = () => { S.full = !S.full; cut = null; drawCut(); drawInfo(); drawMode(); save(); };
-async function easy(mode) {
-  if (!links.length || adding === mode) return;
-  adding = mode;
-  setTimeout(() => { if (adding === mode) adding = ""; }, 900);
-  const choice = mode === "video" ? {quality: "1080", format: "mp4"} : {quality: "320", format: LOCAL ? "m4a" : "mp3"};
-  if (!PHONE) choice.folder = S[mode].folder;
-  const bad = [];
-  for (const url of links) try { await api("download", {url, mode, title: links.length === 1 && info ? info.title : "", choice}); } catch (x) { bad.push(x.message); }
-  say(bad[0]);
-  if (!bad.length) setTimeout(() => $("jobs").scrollIntoView({behavior: "smooth", block: "nearest"}), 350);
+async function send(mode, choice) {
+  // Dupli klik ne sme da skine isto dva puta, ali drugačiji izbor odmah prolazi.
+  const key = JSON.stringify([items.map(x => x.id), mode, choice]);
+  if (!items.length || key === adding) return false;
+  adding = key;
+  setTimeout(() => { if (adding === key) adding = ""; }, 900);
+  let bad = "";
+  for (const x of [...items]) try { await api("download", {url: watch(x.id), mode, title: x.title || "", choice}); } catch (e) { bad = bad || e.message; }
+  say(bad);
+  if (bad) return false;
+  sent = true;
+  setTimeout(() => $("jobs").scrollIntoView({behavior: "smooth", block: PHONE || items.length > 1 ? "start" : "nearest"}), 350);
+  return true;
 }
+const easy = mode => send(mode, {...(mode === "video" ? {quality: "1080", format: "mp4"} : {quality: "320", format: LOCAL ? "m4a" : "mp3"}), ...(PHONE ? {} : {folder: S[mode].folder})});
 $("easyVideo").onclick = () => easy("video");
 $("easyAudio").onclick = () => easy("audio");
 
@@ -149,7 +158,7 @@ function drawAll() {
 // Isečak: klizači i polja uvek pokazuju isto
 const secs = t => { const p = t.trim().split(/[:.]/).map(Number); return p.length > 3 || p.some(x => !(x >= 0)) || !t.trim() ? NaN : p.reduce((a, x) => a * 60 + x, 0); };
 function drawCut() {
-  const on = !!(info && info.duration >= 2 && links.length === 1), d = on ? Math.floor(info.duration) : 1;
+  const on = !!(info && info.duration >= 2 && items.length === 1), d = on ? Math.floor(info.duration) : 1;
   const [a, b] = cut || [0, d];
   $("cut").classList.toggle("off", !on);
   $("cut").inert = !on;
@@ -185,56 +194,107 @@ function tint(url) {
 
 const splitLinks = t => [...new Set(t.split(/[\s,]+/).map(x => x.replace(/^[("'<\[]+|[)"'>\].;]+$/g, "")).filter(x => /youtu\.?be/i.test(x)))];
 const idOf = u => (u.match(/(?:[?&]v=|youtu\.be\/|\/(?:shorts|live|embed|v)\/)([\w-]{11})(?![\w-])/) || [])[1];
+const listOf = u => (u.match(/[?&]list=([\w-]{10,80})/) || [])[1];
+const thumb = id => `https://i.ytimg.com/vi/${id}/mqdefault.jpg`;
 
-// Slika i naslov stižu odmah, a tačni kvaliteti čim ih YouTube pošalje.
-async function load(text) {
-  const my = ++seq;
-  info = null; cut = null; say("");
-  text = text.trim();
-  links = splitLinks(text);
-  if (text && !links.length) say("That isn't a YouTube link. Paste a video link.");
-  const id = links[0] && idOf(links[0]);
-  const img = id ? `url(https://i.ytimg.com/vi/${id}/mqdefault.jpg)` : "none";
-  $("clear").hidden = !text;
-  document.body.classList.toggle("empty", !links.length);
-  if (links.length) $("pic").style.setProperty("--img", img);
-  tint(img);
-  const wait = on => document.querySelector(".name").classList.toggle("wait", on);
-  wait(links.length === 1);
-  $("time").textContent = "";
-  if (links.length > 1) {
-    $("title").textContent = links.length + " videos";
-    $("channel").textContent = "They'll all use the same settings.";
-  } else {
-    $("title").textContent = ""; $("channel").textContent = "";
+// Svaki nalepljen link se dodaje na gomilu, dok se ona ne skine.
+async function add(text) {
+  say("");
+  const found = splitLinks(text);
+  $("url").value = "";
+  if (!found.length) { if (text.trim()) { $("url").value = text.trim().slice(0, 300); say("That isn't a YouTube link. Paste a video link."); } return; }
+  if (sent) { items = []; sent = false; }
+  const lists = [], had = items.length;
+  let bad = false;
+  for (const u of found) {
+    const id = idOf(u), list = listOf(u);
+    if (id) put({id, list});
+    else if (list) lists.push(list);
+    else bad = true;
   }
-  drawQualities(); drawInfo(); drawCut();
-  if (links.length !== 1) return;
-  const q = encodeURIComponent(links[0]);
-  api("title?url=" + q).then(t => {
-    if (my !== seq || info || !t.title) return;
-    wait(false);
-    $("title").textContent = t.title; $("channel").textContent = t.channel;
-  }).catch(() => {});
+  if (bad) say("There's no video in that link. Open the video on YouTube and copy its link.");
+  if (items.length !== had) drawItems();
+  for (const l of lists) await addList(l);
+}
+function put(x) { if (!items.some(y => y.id === x.id)) items.push(x); }
+async function addList(id) {
+  say(""); $("url").placeholder = "Opening the playlist…";
   try {
-    const d = await api("info?url=" + q);
+    const d = await api("playlist?list=" + id);
+    if (sent) { items = []; sent = false; }
+    d.items.forEach(put);
+    items.forEach(x => delete x.list);
+    drawItems();
+  } catch (e) { say(e.message); }
+  drawHint();
+}
+const drawHint = () => $("url").placeholder = items.length && !sent ? "Add another link" : "Paste a YouTube link";
+function clearAll() { items = []; sent = false; say(""); $("url").value = ""; drawItems(); }
+
+function drawItems() {
+  const my = ++seq, n = items.length, last = items[n - 1];
+  info = null; cut = null;
+  $("clear").hidden = !n;
+  document.body.classList.toggle("empty", !n);
+  $("one").hidden = n > 1; $("many").hidden = n < 2;
+  drawHint();
+  tint(last ? `url(${thumb(last.id)})` : "none");
+  if (n > 1) drawMany();
+  drawQualities(); drawInfo(); drawCut();
+  for (const x of items) if (!x.title && !x.asked) {
+    x.asked = true;
+    api("title?url=" + encodeURIComponent(watch(x.id))).then(t => {
+      if (t.title) titles.set(x.id, t.title);
+      x.title = t.title || ""; x.channel = t.channel || "";
+      if (x.el) x.el.querySelector("span").textContent = x.title || "youtu.be/" + x.id;
+      if (items.length === 1 && items[0] === x && !info && x.title) head(x.title, x.channel);
+    }).catch(() => {});
+  }
+  if (n === 1) open(items[0], my);
+}
+function head(title, channel) {
+  document.querySelector(".name").classList.toggle("wait", title === null);
+  $("title").textContent = title || ""; $("channel").textContent = channel || "";
+}
+// Slika i naslov stižu odmah, a tačni kvaliteti čim ih YouTube pošalje.
+async function open(x, my) {
+  $("pic").style.setProperty("--img", `url(${thumb(x.id)})`);
+  $("time").textContent = "";
+  $("wholeList").hidden = !x.list;
+  listId = x.list || "";
+  head(x.title || null, x.channel);
+  try {
+    const d = await api("info?url=" + encodeURIComponent(watch(x.id)));
     if (my !== seq) return;
-    info = d; wait(false);
-    $("title").textContent = d.title; $("channel").textContent = d.channel || ""; $("time").textContent = d.duration ? clock(d.duration) : "";
+    info = d; x.title = d.title;
+    head(d.title, d.channel); $("time").textContent = d.duration ? clock(d.duration) : "";
     drawQualities(); drawInfo(); drawCut();
   } catch (e) {
     if (my !== seq) return;
-    say(e.message); wait(false);
-    if (!$("title").textContent) $("title").textContent = "Video didn't load";
+    say(e.message);
+    if (!x.title) head("Video didn't load", "");
   }
 }
-// Iz dužeg teksta uzmi samo linkove.
-const setLink = t => { const l = splitLinks(t); t = l.length ? l.join(" ") : t.trim().replace(/\s+/g, " ").slice(0, 300); $("url").value = t; load(t); };
+function drawMany() {
+  $("manyTitle").textContent = items.length + " videos";
+  for (const x of items) if (!x.el) {
+    const el = x.el = make("div", "pick"), img = make("img"), t = make("span", "", x.title || "youtu.be/" + x.id), b = make("button");
+    img.src = thumb(x.id); img.alt = ""; img.loading = "lazy";
+    b.type = "button"; b.append(icon("close")); b.setAttribute("aria-label", "Remove " + (x.title || "video"));
+    b.onclick = () => { items = items.filter(y => y !== x); drawItems(); };
+    el.append(img, t, b);
+    if (x.duration) el.append(make("i", "", clock(x.duration)));
+  }
+  const box = $("picks"), grew = box.childElementCount < items.length;
+  box.replaceChildren(...items.map(x => x.el));
+  if (grew) box.scrollTop = box.scrollHeight;
+}
 
 let typing, adding = "", picking = false, ready = null;
-$("url").oninput = () => { clearTimeout(typing); typing = setTimeout(() => load($("url").value), 250); };
-$("url").onfocus = () => $("url").select();
-$("clear").onclick = () => { setLink(""); $("url").focus(); };
+$("url").oninput = () => { clearTimeout(typing); typing = setTimeout(() => { const t = $("url").value; if (splitLinks(t).some(u => idOf(u) || listOf(u))) add(t); }, 250); };
+$("clear").onclick = () => { clearAll(); $("url").focus(); };
+$("manyClear").onclick = clearAll;
+$("wholeList").onclick = () => { $("wholeList").hidden = true; addList(listId); };
 // Kad se vratiš sa YouTube-a sa novim linkom, on je već ovde.
 async function peek() {
   if (PHONE) return;
@@ -244,15 +304,15 @@ async function peek() {
     lastClip = t;
     const l = splitLinks(t);
     // Samo čist link ili spisak linkova, nikad tekst u kom se link usput pominje.
-    if (l.length && l.every(idOf) && l.length === t.split(/[\s,]+/).length && l.join(" ") !== $("url").value) setLink(t);
+    if (l.length && l.every(u => idOf(u) || listOf(u)) && l.length === t.split(/[\s,]+/).length) add(t);
   } catch {}
 }
 addEventListener("focus", peek);
-document.addEventListener("paste", e => { if (e.target.closest(".cutrow")) return; const t = e.clipboardData.getData("text"); if (t) { e.preventDefault(); setLink(t); } });
+document.addEventListener("paste", e => { if (e.target.closest(".cutrow")) return; const t = e.clipboardData.getData("text"); if (t) { e.preventDefault(); add(t); } });
 document.addEventListener("dragover", e => e.preventDefault());
-document.addEventListener("drop", e => { e.preventDefault(); const t = e.dataTransfer.getData("text"); if (t) setLink(t); });
+document.addEventListener("drop", e => { e.preventDefault(); const t = e.dataTransfer.getData("text"); if (t) add(t); });
 $("paste").onclick = async () => {
-  try { const {text} = await api("clipboard", {}); text.trim() ? setLink(text) : say("Nothing copied yet. Copy a link on YouTube, then click again."); }
+  try { const {text} = await api("clipboard", {}); text.trim() ? add(text) : say("Nothing copied yet. Copy a link on YouTube, then click again."); }
   catch (e) { say(e.message); }
 };
 $("folder").onchange = async () => {
@@ -266,29 +326,25 @@ $("folder").onchange = async () => {
 };
 $("form").onsubmit = async e => {
   e.preventDefault();
-  if (!S.full) { if (splitLinks($("url").value).join() !== links.join()) load($("url").value); $("url").blur(); return; }
   clearTimeout(typing);
-  const now = splitLinks($("url").value);
-  if (now.join() !== links.join()) load($("url").value);
-  if (!links.length) return;
-  // Dupli klik ne sme da skine isto dva puta, ali drugačiji izbor odmah prolazi.
-  const key = JSON.stringify([links, S.mode, cur(), cut]);
-  if (key === adding) return;
-  adding = key;
-  setTimeout(() => { if (adding === key) adding = ""; }, 900);
-  const bad = [];
-  for (const url of links) {
-    try { await api("download", {url, mode: S.mode, title: links.length === 1 && info ? info.title : "", choice: {...cur(), ...(cut && links.length === 1 ? {start: cut[0], end: cut[1]} : {})}}); }
-    catch (x) { bad.push(x.message); }
-  }
-  say(bad[0]);
-  if (!bad.length) { $("goText").textContent = "Added"; $("goSize").textContent = ""; clearTimeout(typing); setTimeout(drawInfo, 900); if (PHONE) setTimeout(() => $("jobs").scrollIntoView({behavior: "smooth", block: "start"}), 350); }
+  if ($("url").value.trim()) { await add($("url").value); return; }
+  if (!S.full) return;
+  if (await send(S.mode, {...cur(), ...(cut && items.length === 1 ? {start: cut[0], end: cut[1]} : {})})) { $("goText").textContent = "Added"; $("goSize").textContent = ""; setTimeout(drawInfo, 900); }
 };
+for (const [id, path] of [["cancelAll", "cancelall"], ["retryAll", "retryall"]]) $(id).onclick = () => api(path, {}).catch(e => say(e.message));
+$("atOnce").onchange = () => { S.atOnce = +$("atOnce").value; save(); if (LOCAL) api("atonce", {n: S.atOnce}).catch(e => say(e.message)); };
+function drawAtOnce() {
+  $("atBox").hidden = PHONE && !LOCAL; // tu odlučuje računar
+  $("atOnce").replaceChildren(...Array.from({length: LOCAL ? 3 : 5}, (_, i) => new Option(i + 1, i + 1)));
+  $("atOnce").value = S.atOnce;
+}
 $("clearDone").onclick = () => api("clear", {}).catch(e => say(e.message));
 $("setupRetry").onclick = () => api("tools", {}).catch(e => say(e.message));
 
 // Lista preuzimanja
 const rows = new Map();
+const rate = b => b >= 1e7 ? Math.round(b / 1e6) + " MB/s" : b >= 1e5 ? (b / 1e6).toFixed(1) + " MB/s" : Math.round(b / 1e3) + " KB/s";
+const left = s => s < 1 ? "a moment" : clock(s);
 function status(j) {
   const d = j.detail;
   if (j.state === "ceka") return d + ", waiting";
@@ -298,38 +354,72 @@ function status(j) {
   if (j.state === "gotovo") return `${d}, ${size(j.size)}, saved to ${(folders.find(f => f.path === j.folder) || {name: j.folder}).name}`;
   if (j.state === "greska") return j.error;
   if (j.state === "otkazano") return d + ", canceled";
-  let t = d;
-  if (j.speed) t += `, ${size(j.speed)}/s`;
-  if (j.eta >= 1) t += `, ${clock(j.eta)} left`;
-  return t;
+  return d;
+}
+// Prvo ono što se skida, pa red, pa završeno od najnovijeg.
+const RANK = {cita: 0, skida: 0, obradjuje: 0, ceka: 1};
+const rank = j => j.state in RANK ? RANK[j.state] : 2;
+const sorted = jobs => [...jobs].sort((a, b) => rank(a) - rank(b) || (rank(a) === 2 ? b.finished - a.finished : a.id - b.id));
+
+for (let i = 0; i < 64; i++) {
+  const b = make("i"), t = i / 63;
+  b.style.setProperty("--h", .2 + .8 * Math.abs(Math.sin(i * 1.9) * .55 + Math.sin(i * .73) * .45) * Math.sin(Math.PI * (t * .8 + .1)));
+  $("meter").append(b);
+}
+let batch = new Set();
+function drawTotal(jobs) {
+  const act = jobs.filter(j => rank(j) < 2);
+  if (!act.length) batch = new Set();
+  act.forEach(j => batch.add(j.id));
+  const all = jobs.filter(j => batch.has(j.id)), done = all.filter(j => j.state === "gotovo").length;
+  const p = all.length ? all.reduce((s, j) => s + (rank(j) === 2 ? 1 : j.progress), 0) / all.length : 0, pct = Math.floor(p * 100);
+  document.title = act.length ? pct + "% Skini" : "Skini";
+  $("total").hidden = all.length < 2;
+  if (all.length < 2) return;
+  const bars = $("meter").children;
+  for (let i = 0; i < bars.length; i++) bars[i].style.setProperty("--f", Math.max(0, Math.min(1, p * bars.length - i)));
+  $("meter").setAttribute("aria-valuenow", pct);
+  $("tPct").textContent = pct + "%";
+  $("tDone").textContent = `${done} of ${all.length}`;
+  const sp = act.reduce((s, j) => s + j.speed, 0), wait = act.filter(j => j.state === "ceka").length, eta = Math.max(...act.map(j => j.eta));
+  $("tSpeed").textContent = sp ? rate(sp) : "–";
+  $("tLabel").textContent = wait ? "Waiting" : "Time left";
+  $("tLeft").textContent = wait || (eta ? left(eta) : "–");
 }
 const ACTS = {
   aktivno: [["Cancel", "cancel", 0, "close"]], gotovo: [["Play", "open", 1], ["Show in folder", "show", 0, "folder"], ["Remove", "remove", 0, "close"]],
   greska: [["Try again", "retry", 1], ["Remove", "remove", 0, "close"]], otkazano: [["Download again", "retry", 1], ["Remove", "remove", 0, "close"]],
 };
-function drawJobs(jobs) {
-  const keep = new Set(jobs.map(j => j.id));
+function drawJobs(list) {
+  const jobs = sorted(list), keep = new Set(jobs.map(j => j.id));
   for (const [id, r] of rows) if (!keep.has(id)) { r.el.remove(); rows.delete(id); }
+  const order = jobs.map(j => j.id).join(), moved = order !== drawJobs.order, was = new Map();
+  if (moved) for (const [id, r] of rows) was.set(id, r.el.offsetTop);
+  drawJobs.order = order;
   jobs.forEach((j, n) => {
     let r = rows.get(j.id);
     if (!r) {
-      const el = make("article"), img = make("img"), name = make("strong"), st = make("span", "st"), acts = make("div", "acts"), pct = make("span", "pct"), bar = make("i", "bar");
-      img.src = `https://i.ytimg.com/vi/${j.video}/mqdefault.jpg`; img.alt = "";
-      el.append(bar, img, name, st, acts);
-      r = {el, name, st, acts, pct, bar, fresh: true}; rows.set(j.id, r);
+      const el = make("article"), img = make("img"), name = make("strong"), st = make("span", "st"), nums = make("div", "nums"), sp = make("span"), eta = make("span"), acts = make("div", "acts"), pct = make("span", "pct"), track = make("div", "line"), bar = make("i");
+      img.src = thumb(j.video); img.alt = "";
+      nums.append(pct, sp, eta); track.append(bar);
+      el.append(img, name, st, nums, acts, track);
+      r = {el, name, st, acts, pct, bar, sp, eta}; rows.set(j.id, r);
     }
     if ($("list").children[n] !== r.el) $("list").insertBefore(r.el, $("list").children[n] || null);
     const kind = ACTS[j.state] ? j.state : "aktivno";
-    r.el.className = "job " + j.state + (r.fresh ? " new" : "");
-    if (r.fresh) { r.fresh = false; r.hold = setTimeout(() => r.hold = 0, 500); } else if (r.hold) r.el.classList.add("new");
-    r.name.textContent = r.name.title = j.title || "youtu.be/" + j.video;
-    r.st.textContent = status(j);
-    r.pct.textContent = Math.round(j.progress * 100) + "%";
+    const cls = "job " + j.state;
+    if (r.el.className !== cls) r.el.className = cls;
+    const set = (el, t) => { if (el.textContent !== t) el.textContent = t; }; // ne diraj ono što se nije promenilo
+    set(r.name, j.title || titles.get(j.video) || "youtu.be/" + j.video); r.name.title = r.name.textContent;
+    set(r.st, status(j));
+    set(r.pct, Math.floor(j.progress * 100) + "%");
+    set(r.sp, j.speed ? rate(j.speed) : "");
+    set(r.eta, j.eta ? left(j.eta) + " left" : j.state === "skida" ? "Starting" : "");
     r.bar.style.transform = `scaleX(${j.progress})`;
     if (r.kind !== kind) {
       r.kind = kind;
-      const set = PHONE && !LOCAL && kind === "gotovo" ? [["Save", "", 1], ACTS.gotovo[2]] : ACTS[kind];
-      r.acts.replaceChildren(...(kind === "aktivno" ? [r.pct] : []), ...set.map(([t, a, m, ic]) => {
+      const acts = PHONE && !LOCAL && kind === "gotovo" ? [["Save", "", 1], ACTS.gotovo[2]] : ACTS[kind];
+      r.acts.replaceChildren(...acts.map(([t, a, m, ic]) => {
         const b = make("button", "small" + (m ? " main" : "") + (ic ? " ic" : ""), ic ? undefined : t);
         if (ic) { b.append(icon(ic)); b.title = t; b.setAttribute("aria-label", t); }
         if (!a) { // pravi link, jer Safari samo tako nudi čuvanje fajla
@@ -342,14 +432,20 @@ function drawJobs(jobs) {
       }));
     }
   });
+  // Stavka koja pređe u drugu grupu tamo i otklizi, da se vidi kuda je otišla.
+  if (moved && !matchMedia("(prefers-reduced-motion:reduce)").matches) for (const [id, r] of rows) {
+    const d = was.has(id) ? was.get(id) - r.el.offsetTop : null;
+    if (d === null) r.el.animate([{opacity: 0, transform: "translateY(-10px)"}, {opacity: 1, transform: "none"}], {duration: 260, easing: "cubic-bezier(.2,.85,.2,1)"});
+    else if (d) r.el.animate([{transform: `translateY(${d}px)`}, {transform: "none"}], {duration: 320, easing: "cubic-bezier(.2,.85,.2,1)"});
+  }
   $("jobs").hidden = !jobs.length;
   $("saveTip").hidden = !PHONE || !jobs.some(j => j.state === "gotovo" && (LOCAL || j.mode === "video"));
   $("clearDone").hidden = !jobs.some(j => ACTS[j.state]);
-  const act = jobs.filter(j => !ACTS[j.state]);
-  document.title = act.length ? `${Math.round(act.reduce((s, j) => s + j.progress, 0) / act.length * 100)}% Skini` : "Skini";
+  $("retryAll").hidden = jobs.filter(j => j.state === "greska").length < 2;
+  drawTotal(jobs);
 }
 function drawTools(t) {
-  if (t.ready && ready === false && links.length === 1 && !info) load($("url").value);
+  if (t.ready && ready === false && items.length === 1 && !info) drawItems();
   ready = t.ready;
   $("setup").hidden = t.ready;
   $("setupRetry").hidden = !t.error;
@@ -363,13 +459,13 @@ function phoneMode() {
   if (LOCAL) localMode();
   FORMATS = {video: [["mp4", "Opens in Photos and Files."]], audio: [["m4a", "Original audio with no conversion. Fastest."], ["mp3", "Plays everywhere."], ["wav", "For editing. Large file."]]};
   VQ = VQ.filter(q => ["1080", "720", "480", "360"].includes(q[0]));
-  S = {full: false, mode: "video", video: {quality: "1080", format: "mp4"}, audio: {quality: "320", format: LOCAL ? "m4a" : "mp3"}};
+  S = {full: false, atOnce: 2, mode: "video", video: {quality: "1080", format: "mp4"}, audio: {quality: "320", format: LOCAL ? "m4a" : "mp3"}};
   try {
     const o = JSON.parse(localStorage.getItem("skini"));
     const ok = m => FORMATS[m].some(f => f[0] === o[m].format) && (m === "audio" ? AQ : VQ.map(q => q[0])).includes(o[m].quality);
-    if (o && FORMATS[o.mode] && ok("video") && ok("audio")) S = o;
+    if (o && FORMATS[o.mode] && ok("video") && ok("audio")) S = {...o, atOnce: [1, 2, 3].includes(o.atOnce) ? o.atOnce : 2};
   } catch {}
-  $("tip").textContent = LOCAL ? "Copy a link in the YouTube app, then tap Paste." : "Your PC downloads it, then you save it here.";
+  $("tip").textContent = LOCAL ? "Copy a link in the YouTube app, then tap Paste. Add as many as you like." : "Your PC downloads it, then you save it here.";
   $("url").inputMode = "url"; $("url").enterKeyHint = "go"; $("url").autocapitalize = "off";
   $("url").blur();
 }
@@ -409,7 +505,8 @@ $("pairOff").onclick = async () => { try { drawPair(await api("phone", {on: fals
     if (PHONE = !!d.phone) phoneMode();
     else { S = d.settings; folders = d.folders; }
     radios($("modes"), "mode", [{value: "video", label: "Video", icon: "video"}, {value: "audio", label: "Audio", icon: "audio"}], S.mode, v => { S.mode = v; drawAll(); });
-    drawAll(); drawCut(); peek();
+    drawAll(); drawCut(); drawAtOnce(); peek();
+    if (LOCAL) api("atonce", {n: S.atOnce}).catch(() => {});
   } catch (e) { say(e.message); return; }
   if (LOCAL) { // iOS zamrzava aplikaciju u pozadini, pa stanje pitamo iznova umesto stalne veze
     let lock = null, misses = 0;

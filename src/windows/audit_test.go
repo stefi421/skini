@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestLinks(t *testing.T) {
@@ -75,5 +76,27 @@ func TestWebm(t *testing.T) {
 	}
 	if _, l := a.videoArgs(Choice{Quality: "1080", Format: "webm"}, videoInfo{Formats: fs[:1]}, false); l != "1080p" {
 		t.Error(l)
+	}
+}
+
+// Kao pravi YouTube: podaci stižu na mahove, pa se proverava da vreme ne skače.
+func TestMeterIsCalm(t *testing.T) {
+	m := &meter{total: 300e6}
+	now, done := time.Unix(0, 0), 0.0
+	prev := -1.0
+	for i := 0; done < 300e6 && i < 10000; i++ {
+		now = now.Add(150 * time.Millisecond)
+		if i%20 < 12 {
+			done += 2.5e6 // ~10 MB/s u proseku, uz pauze
+		}
+		if m.add(now, done) && m.ready() {
+			if prev >= 0 && (m.eta > prev+2 || m.eta < prev-4) {
+				t.Fatalf("skok sa %.1f na %.1f s", prev, m.eta)
+			}
+			prev = m.eta
+		}
+	}
+	if prev > 2 {
+		t.Errorf("na kraju pise jos %.1f s", prev)
 	}
 }

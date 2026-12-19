@@ -353,6 +353,10 @@ type Job struct {
 	Folder   string  `json:"folder"`
 	Error    string  `json:"error"`
 	Phone    bool    `json:"phone"`
+	// Finished raste sa svakim završenim, da najnoviji bude prvi na listi.
+	Finished int `json:"finished"`
+	order    int
+	running  bool
 	choice   Choice
 	cancel   context.CancelFunc
 }
@@ -399,6 +403,8 @@ func (a *App) start(j *Job) {
 	ctx, cancel := context.WithCancel(context.Background())
 	a.mu.Lock()
 	j.cancel = cancel
+	a.nextOrder++
+	j.order, j.Finished = a.nextOrder, 0
 	j.State, j.Error, j.Progress, j.Speed, j.ETA = "ceka", "", 0, 0, 0
 	a.mu.Unlock()
 	a.changed()
@@ -406,7 +412,9 @@ func (a *App) start(j *Job) {
 		defer cancel()
 		err := a.run(ctx, j)
 		a.mu.Lock()
-		j.Speed, j.ETA = 0, 0
+		j.Speed, j.ETA, j.running = 0, 0, false
+		a.nextDone++
+		j.Finished = a.nextDone
 		if ctx.Err() != nil && err != nil {
 			j.State = "otkazano"
 		} else if err != nil {
@@ -533,11 +541,8 @@ func (a *App) videoArgs(c Choice, v videoInfo, phone bool) ([]string, string) {
 }
 
 func (a *App) run(ctx context.Context, j *Job) error {
-	select {
-	case a.slots <- struct{}{}:
-		defer func() { <-a.slots }()
-	case <-ctx.Done():
-		return ctx.Err()
+	if err := a.turn(ctx, j); err != nil {
+		return err
 	}
 	for try := 0; ; try++ {
 		text, err := a.attempt(ctx, j)
@@ -616,10 +621,18 @@ func (a *App) attempt(ctx context.Context, j *Job) (string, error) {
 		return "", err
 	}
 	errb := &errSink{}
+	m := &meter{}
 	if cut > 0 {
+		m.total = cut
 		// Isečak skida ffmpeg, koji napredak javlja kao vreme umesto u bajtovima.
 		errb.onTime = func(t float64) {
-			a.set(j, func() { j.Progress = math.Max(j.Progress, math.Min(0.96, t/cut)) })
+			now := time.Now()
+			a.set(j, func() {
+				j.Progress = math.Max(j.Progress, math.Min(0.96, t/cut))
+				if m.add(now, t) && m.ready() {
+					j.ETA = m.eta
+				}
+			})
 		}
 	}
 	cmd.Stderr = errb
@@ -628,7 +641,11 @@ func (a *App) attempt(ctx context.Context, j *Job) (string, error) {
 	}
 	stop := context.AfterFunc(ctx, func() { killTree(cmd.Process.Pid) })
 	defer stop()
-	a.follow(j, out)
+	extra := 0.0 // zvuk koji stiže posle slike
+	if j.Mode == "video" {
+		extra = audioSize(e.v, j.choice.Format)
+	}
+	a.follow(j, out, m, extra)
 	err = cmd.Wait()
 	if ctx.Err() != nil {
 		return "", ctx.Err()
@@ -715,36 +732,59 @@ func escapeGlob(s string) string {
 	return regexp.MustCompile(`[\[*?\\]`).ReplaceAllString(s, `\$0`)
 }
 
-// follow pretvara izlaz yt-dlp-a u jednu traku koja nikad ne ide unazad.
-func (a *App) follow(j *Job, r io.Reader) {
+func audioSize(v videoInfo, container string) float64 {
+	best, same := 0.0, 0.0
+	want := map[string]string{"mp4": "m4a", "webm": "webm"}[container]
+	for _, f := range v.Formats {
+		if f.audioOnly() {
+			best = math.Max(best, f.bytes(v.Duration))
+			if f.Ext == want {
+				same = math.Max(same, f.bytes(v.Duration))
+			}
+		}
+	}
+	if same > 0 {
+		return same
+	}
+	return best
+}
+
+// follow spaja oba fajla (sliku i zvuk) u jednu traku, jednu brzinu i jedno preostalo vreme.
+func (a *App) follow(j *Job, r io.Reader, m *meter, extra float64) {
 	num := func(s string) float64 { f, _ := strconv.ParseFloat(s, 64); return f }
 	stage, lastFmt := 0, ""
+	before, size := 0.0, 0.0 // ranije završeni fajlovi i tekući
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 64<<10), 1<<20)
 	for sc.Scan() {
 		p := strings.Split(strings.TrimSpace(sc.Text()), "|")
 		switch {
 		case p[0] == "@D" && len(p) >= 7:
-			if p[6] != lastFmt {
-				lastFmt = p[6]
-				stage++
-			}
-			total := num(p[2])
+			got, total := num(p[1]), num(p[2])
 			if total == 0 {
 				total = num(p[3])
 			}
-			frac := 0.0
-			if total > 0 {
-				frac = math.Min(1, num(p[1])/total)
+			if p[6] != lastFmt {
+				lastFmt = p[6]
+				stage++
+				before += size
 			}
-			lo, hi := 0.0, 0.9
-			if stage > 1 {
-				lo, hi = 0.9, 0.97
+			size = math.Max(total, got)
+			all := before + size
+			if stage == 1 {
+				all += extra
 			}
+			now := time.Now()
 			a.set(j, func() {
 				j.State = "skida"
-				j.Progress = math.Max(j.Progress, lo+(hi-lo)*frac)
-				j.Speed, j.ETA = num(p[4]), num(p[5])
+				if total == 0 {
+					return
+				}
+				m.total = all
+				j.Progress = math.Max(j.Progress, 0.97*math.Min(1, (before+got)/all))
+				if m.add(now, before+got) && m.ready() {
+					j.Speed, j.ETA = m.rate, m.eta
+				}
 			})
 		case p[0] == "@P":
 			a.set(j, func() { j.State, j.Speed, j.ETA = "obradjuje", 0, 0; j.Progress = math.Max(j.Progress, 0.97) })

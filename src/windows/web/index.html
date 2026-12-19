@@ -26,26 +26,32 @@
     </div>
     <button type="button" id="phone" class="phone" aria-label="Use on your phone" title="Use on your phone"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8.500 2.500h7a2 2 0 0 1 2 2v15a2 2 0 0 1-2 2h-7a2 2 0 0 1-2-2v-15a2 2 0 0 1 2-2zM11 18.500h2"/></svg></button></div>
     <p id="msg" class="msg" role="alert"></p>
-    <p class="tip" id="tip">Copy a link on YouTube and come back here. It pastes itself.</p>
+    <p class="tip" id="tip">Copy a link on YouTube and come back here. It pastes itself. Copy several and they collect here.</p>
 
     <div class="reveal"><div class="work">
       <div class="left">
+        <div id="many" class="many" hidden>
+          <header><h1 id="manyTitle"></h1><button type="button" id="manyClear" class="link2">Remove all</button></header>
+          <div id="picks" class="picks"></div>
+        </div>
+        <div id="one">
         <div id="pic" class="pic">
           <div class="whole"></div><div class="bars" aria-hidden="true"></div>
           <span id="time" class="time"></span>
         </div>
-        <div class="name"><h1 id="title"></h1><p id="channel"></p></div>
+        <div class="name"><h1 id="title"></h1><p id="channel"></p><button type="button" id="wholeList" class="link2" hidden>Add the whole playlist</button></div>
         <div id="cut" class="cut">
           <div class="rail"><i id="fill"></i>
             <input type="range" id="r0" min="0" step="1" aria-label="Clip start"><input type="range" id="r1" min="0" step="1" aria-label="Clip end">
           </div>
           <div class="cutrow"><label>From <input id="t0" inputmode="numeric"></label><label>to <input id="t1" inputmode="numeric"></label><span id="cutInfo"></span><button type="button" id="cutReset" class="link2" hidden>Use full video</button></div>
         </div>
+        </div>
       </div>
 
       <div class="easy">
-        <button type="button" id="easyVideo" class="pickBig"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6.500A2.500 2.500 0 0 1 6.500 4h11A2.500 2.500 0 0 1 20 6.500v11a2.500 2.500 0 0 1-2.500 2.500h-11A2.500 2.500 0 0 1 4 17.500zM10 8.800v6.400l5.200-3.200z"/></svg><span>Video</span><small>Picture and sound</small></button>
-        <button type="button" id="easyAudio" class="pickBig"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10v4M8 7v10M12 4v16M16 8v8M20 10.500v3"/></svg><span>Audio</span><small>Sound only</small></button>
+        <button type="button" id="easyVideo" class="pickBig"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6.500A2.500 2.500 0 0 1 6.500 4h11A2.500 2.500 0 0 1 20 6.500v11a2.500 2.500 0 0 1-2.500 2.500h-11A2.500 2.500 0 0 1 4 17.500zM10 8.800v6.400l5.200-3.200z"/></svg><span>Video</span><small id="easyV">Picture and sound</small></button>
+        <button type="button" id="easyAudio" class="pickBig"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10v4M8 7v10M12 4v16M16 8v8M20 10.500v3"/></svg><span>Audio</span><small id="easyA">Sound only</small></button>
       </div>
       <div class="panel">
         <div id="modes" class="seg big" role="radiogroup" aria-label="What to download"></div>
@@ -61,7 +67,15 @@
   <p class="swap"><button type="button" id="swap" class="link2"></button></p>
 
   <section id="jobs" hidden>
-    <header><h2>Downloads</h2><button id="clearDone" class="link2" hidden>Clear finished</button></header>
+    <header><h2>Downloads</h2>
+      <label id="atBox" class="at">At once <select id="atOnce"></select></label>
+      <button id="retryAll" class="link2" hidden>Retry failed</button><button id="clearDone" class="link2" hidden>Clear finished</button></header>
+    <div id="total" class="total" hidden>
+      <div id="meter" class="meter" role="progressbar" aria-label="All downloads" aria-valuemin="0" aria-valuemax="100"></div>
+      <strong id="tPct"></strong>
+      <dl><div><dt>Done</dt><dd id="tDone"></dd></div><div><dt>Speed</dt><dd id="tSpeed"></dd></div><div><dt id="tLabel">Time left</dt><dd id="tLeft"></dd></div></dl>
+      <button id="cancelAll" class="small">Cancel all</button>
+    </div>
     <p id="saveTip" class="hint" hidden>To put a video in Photos: tap Save, open it from your browser's downloads, then choose Share and Save Video.</p>
     <div id="list"></div>
   </section>
