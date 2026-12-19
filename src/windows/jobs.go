@@ -581,19 +581,17 @@ func (a *App) attempt(ctx context.Context, j *Job) (string, error) {
 		args, label = a.videoArgs(j.choice, e.v, j.Phone)
 		name += " " + label
 	}
-	cut := j.choice.End - j.choice.Start
+	cut, end := j.choice.End-j.choice.Start, 0.0
 	if cut > 0 {
 		if e.v.Duration > 0 && j.choice.Start >= e.v.Duration {
 			return "", errors.New("The clip starts after the video ends.")
 		}
-		end := fmt.Sprintf("%.2f", j.choice.End)
-		if e.v.Duration > 0 && j.choice.End >= math.Floor(e.v.Duration) {
-			end = "inf" // do samog kraja, bez gubitka poslednjeg dela sekunde
+		if end = j.choice.End; e.v.Duration > 0 && end >= math.Floor(e.v.Duration) {
+			end = 0 // do samog kraja, bez gubitka poslednjeg dela sekunde
 		}
 		name += fmt.Sprintf(" from %s to %s", clock(j.choice.Start, "."), clock(j.choice.End, "."))
-		args = append(args, "--download-sections", fmt.Sprintf("*%.2f-%s", j.choice.Start, end))
-		if j.Mode == "audio" { // zvuk može da se iseče tačno, bez viška na početku
-			args = append(args, "--downloader-args", "ffmpeg_o:-copypriorss 0")
+		if j.Mode == "audio" {
+			args = args[:4] // samo izbor zvuka; pretvaranje ide zajedno sa sečenjem
 		}
 	}
 	// Privremeni fajlovi idu u skrivenu podfasciklu na istom disku, pa je kraj trenutan.
@@ -609,6 +607,22 @@ func (a *App) attempt(ctx context.Context, j *Job) (string, error) {
 	}()
 	a.set(j, func() { j.State, j.Title, j.Detail = "skida", e.v.Title, detail(j.Mode, j.choice, label) })
 
+	if cut > 0 && e.v.Duration >= sectionFrom && cut < e.v.Duration/2 {
+		part := filepath.Join(tmp, "deo")
+		if err := os.Mkdir(part, 0o755); err != nil {
+			return "", err
+		}
+		err := a.section(ctx, j, e.file, args[:4], part, end)
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		if err == nil {
+			return "", a.finish(j, part, name)
+		}
+		_ = os.RemoveAll(part)
+		a.set(j, func() { j.Progress, j.Speed, j.ETA = 0, 0, 0 })
+	}
+
 	full := append(a.common(), args...)
 	full = append(full, "--load-info-json", e.file, "--newline", "--progress", "--progress-delta", "0.15", "-N", "8",
 		"--no-mtime", "--embed-metadata", "--no-part", "--retries", "10",
@@ -622,19 +636,6 @@ func (a *App) attempt(ctx context.Context, j *Job) (string, error) {
 	}
 	errb := &errSink{}
 	m := &meter{}
-	if cut > 0 {
-		m.total = cut
-		// Isečak skida ffmpeg, koji napredak javlja kao vreme umesto u bajtovima.
-		errb.onTime = func(t float64) {
-			now := time.Now()
-			a.set(j, func() {
-				j.Progress = math.Max(j.Progress, math.Min(0.96, t/cut))
-				if m.add(now, t) && m.ready() {
-					j.ETA = m.eta
-				}
-			})
-		}
-	}
 	cmd.Stderr = errb
 	if err := cmd.Start(); err != nil {
 		return "", errors.New("The downloader didn't start. Check that your antivirus isn't blocking it.")
@@ -656,12 +657,39 @@ func (a *App) attempt(ctx context.Context, j *Job) (string, error) {
 		a.mu.Unlock()
 		return errb.String(), explain(errb.String(), err)
 	}
-	final, size, err := a.deliver(tmp, j.choice.Folder, name)
-	if err != nil {
-		return "", err
+	if cut > 0 {
+		src, _ := biggest(tmp)
+		if src == "" {
+			return "", errors.New("The file wasn't created. Try again.")
+		}
+		part := filepath.Join(tmp, "deo")
+		if err := os.Mkdir(part, 0o755); err != nil {
+			return "", err
+		}
+		if err := a.cutLocal(ctx, j, src, part, end); err != nil {
+			return "", err
+		}
+		return "", a.finish(j, part, name)
 	}
-	a.set(j, func() { j.File, j.Size = final, size })
-	return "", nil
+	return "", a.finish(j, tmp, name)
+}
+
+func (a *App) finish(j *Job, dir, name string) error {
+	final, size, err := a.deliver(dir, j.choice.Folder, name)
+	if err == nil {
+		a.set(j, func() { j.File, j.Size = final, size })
+	}
+	return err
+}
+
+func biggest(dir string) (src string, size int64) {
+	files, _ := filepath.Glob(filepath.Join(escapeGlob(dir), "klip.*"))
+	for _, f := range files {
+		if fi, err := os.Stat(f); err == nil && fi.Size() > size {
+			src, size = f, fi.Size()
+		}
+	}
+	return
 }
 
 // errSink čuva kraj poruka o greškama i usput čita ffmpeg napredak.
@@ -696,14 +724,7 @@ func clock(t float64, sep string) string {
 }
 
 func (a *App) deliver(tmp, folder, name string) (string, int64, error) {
-	files, _ := filepath.Glob(filepath.Join(escapeGlob(tmp), "klip.*"))
-	var src string
-	var size int64
-	for _, f := range files {
-		if fi, err := os.Stat(f); err == nil && fi.Size() > size {
-			src, size = f, fi.Size()
-		}
-	}
+	src, size := biggest(tmp)
 	if src == "" {
 		return "", 0, errors.New("The file wasn't created. Try again.")
 	}

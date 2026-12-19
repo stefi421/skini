@@ -1,14 +1,14 @@
 1 ICON "app.ico"
 1 24 "app.manifest"
 1 VERSIONINFO
-FILEVERSION 4,0,0,0
-PRODUCTVERSION 4,0,0,0
+FILEVERSION 4,0,1,0
+PRODUCTVERSION 4,0,1,0
 BEGIN
  BLOCK "StringFileInfo" BEGIN BLOCK "040904B0" BEGIN
   VALUE "FileDescription", "Skini"
   VALUE "ProductName", "Skini"
-  VALUE "FileVersion", "4.0.0"
-  VALUE "ProductVersion", "4.0.0"
+  VALUE "FileVersion", "4.0.1"
+  VALUE "ProductVersion", "4.0.1"
   VALUE "OriginalFilename", "Skini.exe"
  END END
  BLOCK "VarFileInfo" BEGIN VALUE "Translation", 0x409, 1200 END
