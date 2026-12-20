@@ -1,6 +1,6 @@
 # Skini
 
-Save a YouTube video or its sound. **[Open the setup page](https://stefi421.github.io/skini/)**
+Save a video or its sound from YouTube, TikTok, Instagram or Facebook. **[Open the setup page](https://stefi421.github.io/skini/)**
 
 - **Windows:** one file, nothing to install.
 - **iPhone:** runs on the phone itself inside the free app a-Shell mini.
