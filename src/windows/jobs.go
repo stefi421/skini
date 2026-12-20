@@ -358,6 +358,8 @@ type Job struct {
 	order    int
 	running  bool
 	choice   Choice
+	plan     Choice // izbor prilagođen najvećoj veličini
+	below    int    // ovaj kvalitet je već ispao prevelik
 	cancel   context.CancelFunc
 }
 
@@ -404,7 +406,7 @@ func (a *App) start(j *Job) {
 	a.mu.Lock()
 	j.cancel = cancel
 	a.nextOrder++
-	j.order, j.Finished = a.nextOrder, 0
+	j.order, j.Finished, j.below = a.nextOrder, 0, 0
 	j.State, j.Error, j.Progress, j.Speed, j.ETA = "ceka", "", 0, 0, 0
 	a.mu.Unlock()
 	a.changed()
@@ -546,6 +548,11 @@ func (a *App) run(ctx context.Context, j *Job) error {
 	}
 	for try := 0; ; try++ {
 		text, err := a.attempt(ctx, j)
+		if err == errBig && j.below > 0 && ctx.Err() == nil { // nađen niži kvalitet
+			try--
+			a.set(j, func() { j.Progress, j.Speed, j.ETA = 0, 0, 0 })
+			continue
+		}
 		if err == nil || ctx.Err() != nil || try > 0 || !stale.MatchString(text) {
 			return err
 		}
@@ -572,27 +579,45 @@ func (a *App) attempt(ctx context.Context, j *Job) (string, error) {
 	if err := os.MkdirAll(j.choice.Folder, 0o755); err != nil {
 		return "", errors.New("That folder isn't available. Choose another one and download again.")
 	}
-	args, name := formatArgs(j.Mode, j.choice), cleanName(e.v.Title)
+	below := j.below
+	j.below = 0
+	c := e.fitChoice(j.Mode, j.choice, below)
+	a.set(j, func() { j.plan = c })
+	args := formatArgs(j.Mode, c)
 	label := ""
 	if j.Mode == "video" {
 		if !slices.ContainsFunc(e.v.Formats, format.video) {
 			return "", errors.New("YouTube offers no picture for this one. Switch to Audio and download it again.")
 		}
-		args, label = a.videoArgs(j.choice, e.v, j.Phone)
-		name += " " + label
+		args, label = a.videoArgs(c, e.v, j.Phone)
 	}
-	cut, end := j.choice.End-j.choice.Start, 0.0
+	cut, end := c.End-c.Start, 0.0
 	if cut > 0 {
-		if e.v.Duration > 0 && j.choice.Start >= e.v.Duration {
+		if e.v.Duration > 0 && c.Start >= e.v.Duration {
 			return "", errors.New("The clip starts after the video ends.")
 		}
-		if end = j.choice.End; e.v.Duration > 0 && end >= math.Floor(e.v.Duration) {
+		if end = c.End; e.v.Duration > 0 && end >= math.Floor(e.v.Duration) {
 			end = 0 // do samog kraja, bez gubitka poslednjeg dela sekunde
 		}
-		name += fmt.Sprintf(" from %s to %s", clock(j.choice.Start, "."), clock(j.choice.End, "."))
 		if j.Mode == "audio" {
 			args = args[:4] // samo izbor zvuka; pretvaranje ide zajedno sa sečenjem
 		}
+	}
+	// Naziv se pravi na kraju, jer kraj isečka može da se pomeri zbog veličine.
+	done := func(dir string) (string, error) {
+		dir, err := a.keepUnder(ctx, j, e, dir)
+		if err != nil {
+			return "", err
+		}
+		p, name := j.plan, cleanName(e.v.Title)
+		if label != "" {
+			name += " " + label
+		}
+		if p.End > 0 {
+			name += fmt.Sprintf(" from %s to %s", clock(p.Start, "."), clock(p.End, "."))
+		}
+		a.set(j, func() { j.Detail = detail(j.Mode, p, label) })
+		return "", a.finish(j, dir, name)
 	}
 	// Privremeni fajlovi idu u skrivenu podfasciklu na istom disku, pa je kraj trenutan.
 	tmp, err := os.MkdirTemp(j.choice.Folder, ".skini-")
@@ -605,7 +630,7 @@ func (a *App) attempt(ctx context.Context, j *Job) (string, error) {
 			time.Sleep(200 * time.Millisecond)
 		}
 	}()
-	a.set(j, func() { j.State, j.Title, j.Detail = "skida", e.v.Title, detail(j.Mode, j.choice, label) })
+	a.set(j, func() { j.State, j.Title, j.Detail = "skida", e.v.Title, detail(j.Mode, c, label) })
 
 	if cut > 0 && e.v.Duration >= sectionFrom && cut < e.v.Duration/2 {
 		part := filepath.Join(tmp, "deo")
@@ -617,7 +642,7 @@ func (a *App) attempt(ctx context.Context, j *Job) (string, error) {
 			return "", ctx.Err()
 		}
 		if err == nil {
-			return "", a.finish(j, part, name)
+			return done(part)
 		}
 		_ = os.RemoveAll(part)
 		a.set(j, func() { j.Progress, j.Speed, j.ETA = 0, 0, 0 })
@@ -644,7 +669,7 @@ func (a *App) attempt(ctx context.Context, j *Job) (string, error) {
 	defer stop()
 	extra := 0.0 // zvuk koji stiže posle slike
 	if j.Mode == "video" {
-		extra = audioSize(e.v, j.choice.Format)
+		extra = audioSize(e.v, c.Format)
 	}
 	a.follow(j, out, m, extra)
 	err = cmd.Wait()
@@ -669,9 +694,9 @@ func (a *App) attempt(ctx context.Context, j *Job) (string, error) {
 		if err := a.cutLocal(ctx, j, src, part, end); err != nil {
 			return "", err
 		}
-		return "", a.finish(j, part, name)
+		return done(part)
 	}
-	return "", a.finish(j, tmp, name)
+	return done(tmp)
 }
 
 func (a *App) finish(j *Job, dir, name string) error {

@@ -31,8 +31,11 @@ function icon(n) {
   s.setAttribute("viewBox", "0 0 24 24"); s.setAttribute("aria-hidden", "true"); p.setAttribute("d", ICON[n]); s.append(p);
   return s;
 }
-const cur = () => S[S.mode];
-const save = () => PHONE ? keepLocal() : api("settings", S).catch(e => say(e.message));
+// edit je klip iz grupe čija se podešavanja upravo menjaju; isti ekran tada menja samo njega.
+let edit = null;
+const st = () => edit || S, one = () => !!edit || items.length === 1;
+const cur = () => st()[st().mode];
+const save = () => edit ? 0 : PHONE ? keepLocal() : api("settings", S).catch(e => say(e.message));
 const keepLocal = () => { try { localStorage.setItem("skini", JSON.stringify(S)); } catch {} };
 const say = t => { $("msg").textContent = t || ""; };
 const size = b => b >= 1e9 ? (b / 1e9).toFixed(1) + " GB" : b >= 1e7 ? Math.round(b / 1e6) + " MB" : (b / 1e6).toFixed(1) + " MB";
@@ -68,12 +71,31 @@ function slide(box, opts, value) {
 
 const part = () => cut && info ? (cut[1] - cut[0]) / info.duration : 1;
 function estimate() {
-  if (!info || items.length !== 1) return 0;
-  return wholeSize() * part();
+  if (!info || !one()) return 0;
+  const e = wholeSize() * part(), l = st().limit * 1e6;
+  return l ? Math.min(e, l) : e;
+}
+// Šta će se desiti sa klipom da stane u granicu. Isto računa i sam program pri skidanju.
+function fitHint() {
+  const s = st(), c = cur(), room = s.limit * 97e4, p = part();
+  if (!s.limit || !info || !one() || !info.duration) return "";
+  const under = e => e * p <= room, full = wholeSize(), mb = `${s.limit} MB`;
+  if (!full || under(full)) return "";
+  let last = full;
+  if (s.fit === "quality" && s.mode === "video") for (const q of info.qualities) {
+    if (c.quality !== "best" && +q.value > +c.quality) continue;
+    last = q.size[c.format];
+    if (under(last)) return `${q.label} is the best that fits in ${mb}.`;
+  }
+  if (s.fit === "quality" && s.mode === "audio" && c.format === "mp3") for (const q of AQ) if (+q <= +c.quality) {
+    last = q * 125 * info.duration;
+    if (under(last)) return `${q} kbps is the best that fits in ${mb}.`;
+  }
+  return `Only about the first ${clock(room / last * info.duration)} fits in ${mb}${s.fit === "quality" && last < full ? ", even at the lowest quality" : ""}.`;
 }
 function wholeSize() {
   const c = cur();
-  if (S.mode === "audio") {
+  if (st().mode === "audio") {
     if (c.format === "mp3") return c.quality * 125 * info.duration;
     if (c.format === "wav") return 192000 * info.duration;
     return info.audio[c.format] || 0;
@@ -83,11 +105,11 @@ function wholeSize() {
 }
 
 function drawFormats() {
-  $("fbox").hidden = FORMATS[S.mode].length < 2;
-  radios($("formats"), "format", FORMATS[S.mode].map(([v]) => ({value: v, label: v.toUpperCase()})), cur().format, v => { cur().format = v; drawQualities(); drawInfo(); });
+  $("fbox").hidden = FORMATS[st().mode].length < 2;
+  radios($("formats"), "format", FORMATS[st().mode].map(([v]) => ({value: v, label: v.toUpperCase()})), cur().format, v => { cur().format = v; drawQualities(); drawInfo(); });
 }
 function drawQualities() {
-  const c = cur(), audio = S.mode === "audio";
+  const c = cur(), audio = st().mode === "audio";
   $("qbox").hidden = audio && c.format !== "mp3";
   let opts;
   if (audio) opts = AQ.map(v => ({value: v, label: v + " kbps"}));
@@ -104,15 +126,16 @@ function drawQualities() {
 }
 function drawInfo() {
   const c = cur(), top = info && info.qualities[0];
-  let h = FORMATS[S.mode].find(f => f[0] === c.format)[1];
-  if (S.mode === "video" && top && c.quality !== "best" && +top.value < +c.quality) h = `This video tops out at ${top.label}, so you'll get that.`;
-  else if (S.mode === "video" && c.format === "mp4" && (c.quality === "best" ? !top || +top.value > 1080 : +c.quality > 1080)) h = "Above 1080p YouTube has no H.264, so older editing apps may not open the file.";
-  if (PHONE && S.mode === "video" && !cut) h = h.startsWith("This video tops") ? h : "Opens in Photos and Files.";
+  let h = FORMATS[st().mode].find(f => f[0] === c.format)[1];
+  const mode = st().mode, lim = fitHint();
+  if (mode === "video" && top && c.quality !== "best" && +top.value < +c.quality) h = `This video tops out at ${top.label}, so you'll get that.`;
+  else if (mode === "video" && c.format === "mp4" && (c.quality === "best" ? !top || +top.value > 1080 : +c.quality > 1080)) h = "Above 1080p YouTube has no H.264, so older editing apps may not open the file.";
+  if (PHONE && mode === "video" && !cut) h = h.startsWith("This video tops") ? h : "Opens in Photos and Files.";
   if (cut && LOCAL) h = "Downloads the whole thing first, then cuts it. Use Wi-Fi for long videos.";
-  else if (cut && S.mode === "video") h = "Clips keep the original quality and may start a second or two early.";
-  $("hint").textContent = h;
-  const n = items.length, e = estimate();
-  $("goText").textContent = n > 1 ? `Download all ${n}` : cut ? "Download clip" : S.mode === "audio" ? "Download audio" : "Download video";
+  else if (cut && mode === "video") h = "Clips keep the original quality and may start a second or two early.";
+  $("hint").textContent = lim || h;
+  const n = edit ? 1 : items.length, e = estimate();
+  $("goText").textContent = edit ? "Done" : n > 1 ? `Download all ${n}` : cut ? "Download clip" : mode === "audio" ? "Download audio" : "Download video";
   $("goSize").textContent = e ? "about " + size(e) : "";
   $("easyV").textContent = n > 1 ? `All ${n}, picture and sound` : "Picture and sound";
   $("easyA").textContent = n > 1 ? `All ${n}, sound only` : "Sound only";
@@ -127,38 +150,103 @@ function drawFolder() {
 }
 // Jednostavan ekran: link, pa samo Video ili Audio. Svi izbori su iza jednog dugmeta.
 function drawMode() {
-  document.body.classList.toggle("simple", !S.full);
+  document.body.classList.toggle("simple", !S.full && !edit);
+  $("swap").hidden = !!edit;
   $("swap").textContent = S.full ? "Simple view" : "More options";
 }
 $("swap").onclick = () => { S.full = !S.full; cut = null; drawCut(); drawInfo(); drawMode(); save(); };
 async function send(mode, choice) {
   // Dupli klik ne sme da skine isto dva puta, ali drugačiji izbor odmah prolazi.
-  const key = JSON.stringify([items.map(x => x.id), mode, choice]);
+  const key = JSON.stringify([items.map(x => [x.id, x.own]), mode, choice]);
   if (!items.length || key === adding) return false;
   adding = key;
   setTimeout(() => { if (adding === key) adding = ""; }, 900);
   let bad = "";
-  for (const x of [...items]) try { await api("download", {url: watch(x.id), mode, title: x.title || "", choice}); } catch (e) { bad = bad || e.message; }
+  const many = items.length > 1, base = many || S.full ? lim(S) : {};
+  let todo = items.map(x => {
+    const own = many && x.own, o = own && own.set, m = o && (S.full || o.moded) ? o.mode : mode, q = {mode: m, choice: o ? {...o[m], ...lim(o)} : {...base, ...choice}};
+    if (own && own.cut) [q.choice.start, q.choice.end] = own.cut;
+    return {x, q, key: JSON.stringify(q)};
+  });
+  // Kad posle skidanja grupe promeniš samo jedan klip, ponovo ide samo on.
+  if (todo.some(t => t.x.did !== t.key)) todo = todo.filter(t => t.x.did !== t.key);
+  for (const {x, q, key} of todo) try { await api("download", {url: watch(x.id), title: x.title || "", ...q}); x.did = key; } catch (e) { bad = bad || e.message; }
   say(bad);
   if (bad) return false;
   sent = true;
   setTimeout(() => $("jobs").scrollIntoView({behavior: "smooth", block: PHONE || items.length > 1 ? "start" : "nearest"}), 350);
   return true;
 }
-const easy = mode => send(mode, {...(mode === "video" ? {quality: "1080", format: "mp4"} : {quality: "320", format: LOCAL ? "m4a" : "mp3"}), ...(PHONE ? {} : {folder: S[mode].folder})});
+const lim = s => s.limit ? {limit: s.limit, fit: s.fit} : {};
+const easyChoice = mode => ({...(mode === "video" ? {quality: "1080", format: "mp4"} : {quality: "320", format: LOCAL ? "m4a" : "mp3"}), ...(PHONE ? {} : {folder: S[mode].folder})});
+const easy = mode => send(mode, easyChoice(mode));
 $("easyVideo").onclick = () => easy("video");
 $("easyAudio").onclick = () => easy("audio");
 
+// Najveća veličina po klipu: za celu grupu stoji iznad klipova, za jedan klip u njegovim podešavanjima.
+function drawLimit() {
+  $(one() ? "limPanel" : "limHere").append($("lim"));
+  if (document.activeElement !== $("limit")) $("limit").value = st().limit || "";
+  $("fit").value = st().fit; $("fitBox").hidden = !st().limit;
+}
+$("limit").oninput = () => {
+  const v = +$("limit").value.replace(/\D/g, "");
+  st().limit = v >= 5 ? Math.min(v, 100000) : 0;
+  $("fitBox").hidden = !st().limit; drawInfo(); save();
+};
+$("limit").onblur = drawLimit;
+$("limit").onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); e.target.blur(); } };
+$("fit").onchange = () => { st().fit = $("fit").value; drawInfo(); save(); };
+
+// Podešavanja jednog klipa iz grupe. Pamti se samo ono što odstupa od grupe.
+const groupSet = () => JSON.parse(JSON.stringify(S.full ? {mode: S.mode, video: S.video, audio: S.audio, limit: S.limit, fit: S.fit} : {mode: S.mode, video: easyChoice("video"), audio: easyChoice("audio"), limit: S.limit, fit: S.fit}));
+const gist = s => JSON.stringify([s.mode, s[s.mode], s.limit, s.limit && s.fit]);
+let was = "";
+function openEdit(x) {
+  const my = ++seq, g = groupSet();
+  was = gist(g);
+  edit = {x, ...(x.own && x.own.set ? JSON.parse(JSON.stringify(x.own.set)) : g)};
+  info = null; cut = x.own && x.own.cut;
+  $("many").hidden = true; $("one").hidden = false; $("editBar").hidden = false;
+  $("back").textContent = `Back to all ${items.length}`;
+  tint(`url(${thumb(x.id)})`); say(""); drawModes(); drawAll(); drawCut();
+  if (PHONE) $("form").scrollIntoView({block: "start"});
+  open(x, my);
+}
+function closeEdit(keep = true) {
+  if (!edit) return;
+  const {x, moded, ...set} = edit, changed = gist(set) !== was;
+  set.moded = set.mode !== S.mode;
+  x.own = keep && (changed || cut) ? {cut, set: changed ? set : null} : null;
+  edit = null;
+  $("editBar").hidden = true;
+  drawOwn(x); drawModes(); drawAll(); drawItems();
+}
+$("back").onclick = () => closeEdit();
+$("asGroup").onclick = () => closeEdit(false);
+function drawOwn(x) {
+  const o = x.own, s = o && o.set, b = x.el.querySelector(".own"), t = [];
+  if (s) {
+    const c = s[s.mode], q = VQ.find(v => v[0] === c.quality);
+    t.push(s.mode === "audio" ? c.format.toUpperCase() : (c.format === "mp4" ? "" : c.format.toUpperCase() + " ") + (q ? q[1] : c.quality + "p"));
+    if (s.limit) t.push(`max ${s.limit} MB${s.fit === "length" ? ", shortened" : ""}`);
+    else if (S.limit) t.push("any size");
+  }
+  if (o && o.cut) t.unshift(o.cut.map(clock).join("–"));
+  b.textContent = t.join(", ") || "Adjust"; b.classList.toggle("set", !!t.length);
+}
+const drawModes = () => radios($("modes"), "mode", [{value: "video", label: "Video", icon: "video"}, {value: "audio", label: "Audio", icon: "audio"}], st().mode, v => { st().mode = v; drawAll(); });
+
 function drawAll() {
   drawMode();
-  $("pic").classList.toggle("audio", S.mode === "audio");
-  drawFormats(); drawQualities(); drawFolder(); drawInfo();
+  $("pic").classList.toggle("audio", st().mode === "audio");
+  drawFormats(); drawQualities(); drawFolder(); drawLimit(); drawInfo();
 }
 
 // Isečak: klizači i polja uvek pokazuju isto
 const secs = t => { const p = t.trim().split(/[:.]/).map(Number); return p.length > 3 || p.some(x => !(x >= 0)) || !t.trim() ? NaN : p.reduce((a, x) => a * 60 + x, 0); };
 function drawCut() {
-  const on = !!(info && info.duration >= 2 && items.length === 1), d = on ? Math.floor(info.duration) : 1;
+  const on = !!(info && info.duration >= 2 && one()), d = on ? Math.floor(info.duration) : 1;
   const [a, b] = cut || [0, d];
   $("cut").classList.toggle("off", !on);
   $("cut").inert = !on;
@@ -199,6 +287,7 @@ const thumb = id => `https://i.ytimg.com/vi/${id}/mqdefault.jpg`;
 
 // Svaki nalepljen link se dodaje na gomilu, dok se ona ne skine.
 async function add(text) {
+  closeEdit();
   say("");
   const found = splitLinks(text);
   $("url").value = "";
@@ -224,12 +313,13 @@ async function addList(id) {
     if (sent) { items = []; sent = false; }
     d.items.forEach(put);
     items.forEach(x => delete x.list);
+    closeEdit();
     drawItems();
   } catch (e) { say(e.message); }
   drawHint();
 }
 const drawHint = () => $("url").placeholder = items.length && !sent ? "Add another link" : "Paste a YouTube link";
-function clearAll() { items = []; sent = false; say(""); $("url").value = ""; drawItems(); }
+function clearAll() { closeEdit(); items = []; sent = false; say(""); $("url").value = ""; drawItems(); }
 
 function drawItems() {
   const my = ++seq, n = items.length, last = items[n - 1];
@@ -240,14 +330,14 @@ function drawItems() {
   drawHint();
   tint(last ? `url(${thumb(last.id)})` : "none");
   if (n > 1) drawMany();
-  drawQualities(); drawInfo(); drawCut();
+  drawLimit(); drawQualities(); drawInfo(); drawCut();
   for (const x of items) if (!x.title && !x.asked) {
     x.asked = true;
     api("title?url=" + encodeURIComponent(watch(x.id))).then(t => {
       if (t.title) titles.set(x.id, t.title);
       x.title = t.title || ""; x.channel = t.channel || "";
       if (x.el) x.el.querySelector("span").textContent = x.title || "youtu.be/" + x.id;
-      if (items.length === 1 && items[0] === x && !info && x.title) head(x.title, x.channel);
+      if ((edit ? edit.x : items.length === 1 && items[0]) === x && !info && x.title) head(x.title, x.channel);
     }).catch(() => {});
   }
   if (n === 1) open(items[0], my);
@@ -260,13 +350,14 @@ function head(title, channel) {
 async function open(x, my) {
   $("pic").style.setProperty("--img", `url(${thumb(x.id)})`);
   $("time").textContent = "";
-  $("wholeList").hidden = !x.list;
+  $("wholeList").hidden = !x.list || !!edit;
   listId = x.list || "";
   head(x.title || null, x.channel);
   try {
     const d = await api("info?url=" + encodeURIComponent(watch(x.id)));
     if (my !== seq) return;
     info = d; x.title = d.title;
+    if (x.el) x.el.querySelector("span").textContent = x.title;
     head(d.title, d.channel); $("time").textContent = d.duration ? clock(d.duration) : "";
     drawQualities(); drawInfo(); drawCut();
   } catch (e) {
@@ -278,11 +369,13 @@ async function open(x, my) {
 function drawMany() {
   $("manyTitle").textContent = items.length + " videos";
   for (const x of items) if (!x.el) {
-    const el = x.el = make("div", "pick"), img = make("img"), t = make("span", "", x.title || "youtu.be/" + x.id), b = make("button");
+    const el = x.el = make("div", "pick"), img = make("img"), t = make("span", "", x.title || "youtu.be/" + x.id), b = make("button", "rm"), p = make("button", "pic1"), own = make("button", "own", "Adjust");
     img.src = thumb(x.id); img.alt = ""; img.loading = "lazy";
     b.type = "button"; b.append(icon("close")); b.setAttribute("aria-label", "Remove " + (x.title || "video"));
     b.onclick = () => { items = items.filter(y => y !== x); drawItems(); };
-    el.append(img, t, b);
+    p.type = own.type = "button"; p.append(img); p.setAttribute("aria-label", "Adjust " + (x.title || "video"));
+    p.onclick = own.onclick = () => openEdit(x);
+    el.append(p, t, own, b);
     if (x.duration) el.append(make("i", "", clock(x.duration)));
   }
   const box = $("picks"), grew = box.childElementCount < items.length;
@@ -308,7 +401,7 @@ async function peek() {
   } catch {}
 }
 addEventListener("focus", peek);
-document.addEventListener("paste", e => { if (e.target.closest(".cutrow")) return; const t = e.clipboardData.getData("text"); if (t) { e.preventDefault(); add(t); } });
+document.addEventListener("paste", e => { if (e.target.closest(".cutrow,.lim")) return; const t = e.clipboardData.getData("text"); if (t) { e.preventDefault(); add(t); } });
 document.addEventListener("dragover", e => e.preventDefault());
 document.addEventListener("drop", e => { e.preventDefault(); const t = e.dataTransfer.getData("text"); if (t) add(t); });
 $("paste").onclick = async () => {
@@ -328,6 +421,7 @@ $("form").onsubmit = async e => {
   e.preventDefault();
   clearTimeout(typing);
   if ($("url").value.trim()) { await add($("url").value); return; }
+  if (edit) { closeEdit(); return; }
   if (!S.full) return;
   if (await send(S.mode, {...cur(), ...(cut && items.length === 1 ? {start: cut[0], end: cut[1]} : {})})) { $("goText").textContent = "Added"; $("goSize").textContent = ""; setTimeout(drawInfo, 900); }
 };
@@ -445,7 +539,7 @@ function drawJobs(list) {
   drawTotal(jobs);
 }
 function drawTools(t) {
-  if (t.ready && ready === false && items.length === 1 && !info) drawItems();
+  if (t.ready && ready === false && items.length === 1 && !info && !edit) drawItems();
   ready = t.ready;
   $("setup").hidden = t.ready;
   $("setupRetry").hidden = !t.error;
@@ -459,11 +553,11 @@ function phoneMode() {
   if (LOCAL) localMode();
   FORMATS = {video: [["mp4", "Opens in Photos and Files."]], audio: [["m4a", "Original audio with no conversion. Fastest."], ["mp3", "Plays everywhere."], ["wav", "For editing. Large file."]]};
   VQ = VQ.filter(q => ["1080", "720", "480", "360"].includes(q[0]));
-  S = {full: false, atOnce: 2, mode: "video", video: {quality: "1080", format: "mp4"}, audio: {quality: "320", format: LOCAL ? "m4a" : "mp3"}};
+  S = {full: false, atOnce: 2, mode: "video", video: {quality: "1080", format: "mp4"}, audio: {quality: "320", format: LOCAL ? "m4a" : "mp3"}, limit: 0, fit: "quality"};
   try {
     const o = JSON.parse(localStorage.getItem("skini"));
     const ok = m => FORMATS[m].some(f => f[0] === o[m].format) && (m === "audio" ? AQ : VQ.map(q => q[0])).includes(o[m].quality);
-    if (o && FORMATS[o.mode] && ok("video") && ok("audio")) S = {...o, atOnce: [1, 2, 3].includes(o.atOnce) ? o.atOnce : 2};
+    if (o && FORMATS[o.mode] && ok("video") && ok("audio")) S = {...o, limit: o.limit >= 5 ? o.limit : 0, fit: o.fit === "length" ? "length" : "quality", atOnce: [1, 2, 3].includes(o.atOnce) ? o.atOnce : 2};
   } catch {}
   $("tip").textContent = LOCAL ? "Copy a link in the YouTube app, then tap Paste. Add as many as you like." : "Your PC downloads it, then you save it here.";
   $("url").inputMode = "url"; $("url").enterKeyHint = "go"; $("url").autocapitalize = "off";
@@ -504,8 +598,7 @@ $("pairOff").onclick = async () => { try { drawPair(await api("phone", {on: fals
     LOCAL = !!d.local;
     if (PHONE = !!d.phone) phoneMode();
     else { S = d.settings; folders = d.folders; }
-    radios($("modes"), "mode", [{value: "video", label: "Video", icon: "video"}, {value: "audio", label: "Audio", icon: "audio"}], S.mode, v => { S.mode = v; drawAll(); });
-    drawAll(); drawCut(); drawAtOnce(); peek();
+    drawModes(); drawAll(); drawCut(); drawAtOnce(); peek();
     if (LOCAL) api("atonce", {n: S.atOnce}).catch(() => {});
   } catch (e) { say(e.message); return; }
   if (LOCAL) { // iOS zamrzava aplikaciju u pozadini, pa stanje pitamo iznova umesto stalne veze

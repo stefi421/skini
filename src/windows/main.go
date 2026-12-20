@@ -31,14 +31,19 @@ type Choice struct {
 	// Isečak u sekundama; nula u End znači ceo klip.
 	Start float64 `json:"start,omitempty"`
 	End   float64 `json:"end,omitempty"`
+	// Limit je najveća veličina u MB (nula: bez granice), a Fit šta da popusti: quality ili length.
+	Limit int    `json:"limit,omitempty"`
+	Fit   string `json:"fit,omitempty"`
 }
 type Settings struct {
 	Mode  string `json:"mode"`
 	Video Choice `json:"video"`
 	Audio Choice `json:"audio"`
 	// AtOnce je koliko se klipova skida istovremeno.
-	AtOnce int  `json:"atOnce"`
-	Full   bool `json:"full"` // svi izbori; inače samo dva dugmeta
+	AtOnce int    `json:"atOnce"`
+	Full   bool   `json:"full"` // svi izbori; inače samo dva dugmeta
+	Limit  int    `json:"limit"`
+	Fit    string `json:"fit"`
 }
 
 type App struct {
@@ -70,7 +75,7 @@ func (a *App) saveSettings() {
 }
 
 func validChoice(c Choice, audio bool) bool {
-	if !filepath.IsAbs(c.Folder) || c.Start < 0 || (c.End != 0 && c.End <= c.Start) || (c.End == 0 && c.Start != 0) {
+	if !filepath.IsAbs(c.Folder) || c.Start < 0 || (c.End != 0 && c.End <= c.Start) || (c.End == 0 && c.Start != 0) || !validFit(c.Limit, c.Fit) {
 		return false
 	}
 	if audio {
@@ -88,7 +93,7 @@ func in(s string, opts ...string) bool {
 }
 
 func (a *App) loadSettings() {
-	def := Settings{Mode: "video", AtOnce: 3,
+	def := Settings{Mode: "video", AtOnce: 3, Fit: "quality",
 		Video: Choice{Quality: "1080", Format: "mp4", Folder: knownFolder("downloads")},
 		Audio: Choice{Quality: "320", Format: "mp3", Folder: knownFolder("downloads")}}
 	s := def
@@ -100,6 +105,9 @@ func (a *App) loadSettings() {
 	}
 	if s.AtOnce < 1 || s.AtOnce > maxAtOnce {
 		s.AtOnce = 3
+	}
+	if !validFit(s.Limit, s.Fit) || s.Fit == "" {
+		s.Limit, s.Fit = 0, "quality"
 	}
 	if !validChoice(s.Video, false) {
 		s.Video = def.Video
@@ -356,7 +364,7 @@ func (a *App) routes(port int, phoneKey string) http.Handler {
 	} else {
 		api("POST /api/settings", func(w http.ResponseWriter, r *http.Request) {
 			var s Settings
-			if json.NewDecoder(r.Body).Decode(&s) != nil || !in(s.Mode, "video", "audio") || s.AtOnce < 1 || s.AtOnce > maxAtOnce || !validChoice(s.Video, false) || !validChoice(s.Audio, true) {
+			if json.NewDecoder(r.Body).Decode(&s) != nil || !in(s.Mode, "video", "audio") || s.AtOnce < 1 || s.AtOnce > maxAtOnce || !validFit(s.Limit, s.Fit) || !validChoice(s.Video, false) || !validChoice(s.Audio, true) {
 				fail(w, "Those settings aren't valid.")
 				return
 			}

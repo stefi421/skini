@@ -285,8 +285,64 @@ def clean(s):
     return s or "YouTube video"
 
 
+def fit(j, d):
+    """Prilagodi izbor najvećoj veličini: niži kvalitet ili kraći klip."""
+    c, dur = dict(j["choice"]), d.get("duration") or 0
+    if not c["limit"] or not dur or c["start"] >= dur:
+        return c
+    length, room, s, size = min(c["end"] or dur, dur) - c["start"], c["limit"] * 1e6 * .97, summary(d), 0
+    if j["mode"] == "audio":
+        if c["format"] == "mp3":
+            for q in ("320", "256", "192", "128"):
+                if int(q) <= int(j["choice"]["quality"]):
+                    size, c["quality"] = int(q) * 125 * dur, q
+                    if c["fit"] == "length" or size * length / dur <= room:
+                        break
+        else:
+            size = 192000 * dur if c["format"] == "wav" else s["audio"]["m4a"]
+    else:
+        want, below = int(c["quality"]), j["below"] or 1 << 20
+        qs = [q for q in s["qualities"] if int(q["value"]) <= want and int(q["value"]) < below] or s["qualities"][-1:]
+        for q in qs:
+            size = q["size"]["mp4"]
+            if c["fit"] == "quality" and int(q["value"]) <= want:
+                c["quality"] = q["value"]
+            if c["fit"] == "length" or size * length / dur <= room:
+                break
+    if size * length / dur > room:
+        c["end"] = c["start"] + max(1, math.floor(length * room / (size * length / dur)))
+    return c
+
+
+class TooBig(Exception):
+    pass
+
+
+def keep_under(j, d, src, tmp):
+    """Izmeri gotov fajl. Ako je procena omanula, uzmi niži kvalitet ili skrati kraj."""
+    c, dur = j["plan"], d.get("duration") or 0
+    for n in range(8):
+        size, top = os.path.getsize(src), c["limit"] * 1e6
+        if not top or size <= top:
+            return src
+        if j["mode"] == "video" and c["fit"] == "quality" and any(int(q["value"]) < int(c["quality"]) for q in summary(d)["qualities"]):
+            j["below"] = int(c["quality"])
+            raise TooBig
+        length = (min(c["end"], dur) if c["end"] and dur else c["end"] or dur) - c["start"]
+        if length <= 1:
+            break
+        length = max(1, math.floor(length * top / size * .96))
+        out = os.path.join(tmp, f"manji{n}" + os.path.splitext(src)[1])
+        code, _, err = run_shell("ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", src, "-t", str(length), "-map", "0", "-c", "copy", out, timeout=3600)
+        if not os.path.exists(out) or os.path.getsize(out) < 100:
+            raise RuntimeError("converter: " + (err.strip() or f"code {code}"))
+        os.remove(src)
+        src, c["end"] = out, c["start"] + length
+    raise Problem("The file came out larger than your limit.")
+
+
 def detail(j, label=None):
-    c = j["choice"]
+    c = j.get("plan") or j["choice"]
     t = ("MP3 " + c["quality"] + " kbps" if c["format"] == "mp3" else c["format"].upper()) if j["mode"] == "audio" else "MP4 " + (label or c["quality"] + "p")
     return t + (f", {clock(c['start'])}–{clock(c['end'])}" if c["end"] else "")
 
@@ -297,11 +353,13 @@ ACTIVE = ("ceka", "cita", "skida", "obradjuje")
 def valid(q):
     c = q.get("choice") or {}
     try:
-        out = {"format": c["format"], "quality": c["quality"], "start": float(c.get("start") or 0), "end": float(c.get("end") or 0)}
+        out = {"format": c["format"], "quality": c["quality"], "start": float(c.get("start") or 0), "end": float(c.get("end") or 0),
+               "limit": int(c.get("limit") or 0), "fit": c.get("fit") or "quality"}
     except (KeyError, TypeError, ValueError):
         return None
     ok = (q.get("mode") == "audio" and out["format"] in ("mp3", "m4a", "wav") and out["quality"] in ("320", "256", "192", "128")
           or q.get("mode") == "video" and out["format"] == "mp4" and out["quality"] in ("1080", "720", "480", "360"))
+    ok = ok and out["fit"] in ("quality", "length") and (out["limit"] == 0 or 5 <= out["limit"] <= 100000)
     s, e = out["start"], out["end"]
     return out if ok and math.isfinite(s) and math.isfinite(e) and s >= 0 and (e > s or (e == 0 and s == 0)) else None
 
@@ -318,7 +376,7 @@ def add_job(q):
     with lock:
         next_id += 1
         j = {"id": next_id, "video": vid, "mode": q["mode"], "title": str(q.get("title") or "")[:300], "detail": "", "state": "ceka",
-             "progress": 0, "speed": 0, "eta": 0, "size": 0, "file": "", "folder": "", "error": "", "phone": True, "choice": c, "stop": False, "finished": 0, "order": 0, "running": False}
+             "progress": 0, "speed": 0, "eta": 0, "size": 0, "file": "", "folder": "", "error": "", "phone": True, "choice": c, "plan": None, "below": 0, "stop": False, "finished": 0, "order": 0, "running": False}
         j["detail"] = detail(j)
         jobs.insert(0, j)
         enqueue(j)
@@ -328,7 +386,7 @@ def enqueue(j):
     global next_order
     with lock:
         next_order += 1
-        j.update(order=next_order, state="ceka", stop=False, error="", progress=0, speed=0, eta=0, finished=0)
+        j.update(plan=None, below=0, order=next_order, state="ceka", stop=False, error="", progress=0, speed=0, eta=0, finished=0)
     threading.Thread(target=do_job, args=(j,), daemon=True).start()
 
 
@@ -400,7 +458,7 @@ def run_shell(*cmd, timeout=60):
 
 def choose(j, d):
     """Pravila izbora i naziv kvaliteta."""
-    c = j["choice"]
+    c = j["plan"]
     if j["mode"] == "audio":
         return "ba[ext=m4a]/ba[acodec^=mp4a]/ba/b" if c["format"] == "m4a" else "ba/b", ["lang"], None
     fs = phone_formats(d)
@@ -422,14 +480,12 @@ def attempt(j, tmp):
     if e.err:
         raise Problem(e.err)
     d = e.data
+    j["plan"] = c = fit(j, d)
+    j["below"] = 0
     rule, sort, label = choose(j, d)
-    c, name, dur = j["choice"], clean(d.get("title")), d.get("duration") or 0
-    if label:
-        name += " " + label
-    if c["end"]:
-        if dur and c["start"] >= dur:
-            raise Problem("The clip starts after the video ends.")
-        name += f" from {clock(c['start'], '.')} to {clock(c['end'], '.')}"
+    dur = d.get("duration") or 0
+    if c["end"] and dur and c["start"] >= dur:
+        raise Problem("The clip starts after the video ends.")
     j.update(title=d.get("title") or j["title"], detail=detail(j, label), state="skida")
 
     def fresh():
@@ -469,6 +525,11 @@ def attempt(j, tmp):
     src = finish(j, parts, files, tmp, None if dur and c["end"] >= math.floor(dur) else c["end"])
     if j["stop"]:
         raise Cancelled
+    src = keep_under(j, d, src, tmp)
+    name = clean(d.get("title")) + (" " + label if label else "")
+    if c["end"]:
+        name += f" from {clock(c['start'], '.')} to {clock(c['end'], '.')}"
+    j["detail"] = detail(j, label)
     os.makedirs(DONE, exist_ok=True)
     ext, n = os.path.splitext(src)[1], 1
     with lock:  # dva ista imena ne smeju da se pregaze
@@ -480,7 +541,7 @@ def attempt(j, tmp):
 
 def finish(j, parts, files, tmp, end):
     """Jedan prolaz kroz ffmpeg: spajanje, sečenje i pretvaranje zajedno."""
-    c, out = j["choice"], os.path.join(tmp, "gotovo." + j["choice"]["format"])
+    c, out = j["plan"], os.path.join(tmp, "gotovo." + j["plan"]["format"])
     cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y"]
     for f in files:
         if c["end"]:
@@ -509,18 +570,22 @@ def do_job(j):
     tmp = os.path.join(TMP, str(j["id"]))
     try:
         turn(j)
-        for again in (True, False):
+        again = True
+        while True:
             try:
                 attempt(j, tmp)
                 if not j["stop"]:
                     j.update(state="gotovo", progress=1)
                 break
+            except TooBig:
+                continue  # kreni ponovo sa nižim kvalitetom
             except Exception as e:
                 if j["stop"] or isinstance(e, Cancelled):
                     raise Cancelled from None
                 with lock:
                     infos.pop(j["video"], None)  # linkovi ističu, sledeći put uzmi sveže
                 if again and not isinstance(e, Problem) and re.search(r"HTTP Error 403|Requested format|[Ee]xtract", str(e)):
+                    again = False
                     continue
                 raise
     except Cancelled:
@@ -570,7 +635,7 @@ def api(path, q):
         return {"phone": True, "local": True}
     if path == "state":
         with lock:
-            return {"tools": tools, "jobs": [{k: v for k, v in j.items() if k not in ("choice", "stop", "file", "order", "running")} for j in jobs]}
+            return {"tools": tools, "jobs": [{k: v for k, v in j.items() if k not in ("choice", "plan", "below", "stop", "file", "order", "running")} for j in jobs]}
     if path == "title":
         vid = video_id(q.get("url"))
         try:

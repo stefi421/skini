@@ -1,6 +1,7 @@
 package main
 
 import (
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
@@ -98,5 +99,39 @@ func TestMeterIsCalm(t *testing.T) {
 	}
 	if prev > 2 {
 		t.Errorf("na kraju pise jos %.1f s", prev)
+	}
+}
+
+func TestFitChoice(t *testing.T) {
+	f := func(h, mb float64) format {
+		return format{VCodec: "avc1", Ext: "mp4", W: h * 16 / 9, H: h, FPS: 30, Size: mb * 1e6}
+	}
+	e := &infoEntry{v: videoInfo{Duration: 1000, Formats: []format{f(1080, 1800), f(720, 800), f(480, 300), f(360, 100),
+		{VCodec: "none", ACodec: "mp4a.40.2", Ext: "m4a", Size: 16e6}}}}
+	base := Choice{Quality: "1080", Format: "mp4", Limit: 400, Fit: "quality"}
+	for _, c := range []struct {
+		name  string
+		edit  func(*Choice)
+		mode  string
+		below int
+		q     string
+		end   float64
+	}{
+		{"niži kvalitet", func(c *Choice) {}, "video", 0, "480", 0},
+		{"i taj je bio prevelik", func(c *Choice) {}, "video", 480, "360", 0},
+		{"isečak stane u 1080p", func(c *Choice) { c.Start, c.End = 100, 200 }, "video", 0, "1080", 200},
+		{"skrati", func(c *Choice) { c.Fit = "length" }, "video", 0, "1080", 213},
+		{"skrati od početka isečka", func(c *Choice) { c.Fit, c.Start, c.End = "length", 100, 900 }, "video", 0, "1080", 313},
+		{"ni najniži ne staje", func(c *Choice) { c.Limit = 50 }, "video", 0, "360", 418},
+		{"best", func(c *Choice) { c.Quality = "best" }, "video", 0, "480", 0},
+		{"bez granice", func(c *Choice) { c.Limit = 0 }, "video", 0, "1080", 0},
+		{"mp3", func(c *Choice) { c.Format, c.Quality, c.Limit = "mp3", "320", 30 }, "audio", 0, "192", 0},
+		{"wav", func(c *Choice) { c.Format, c.Quality, c.Limit = "wav", "320", 96 }, "audio", 0, "320", 485},
+	} {
+		x := base
+		c.edit(&x)
+		if g := e.fitChoice(c.mode, x, c.below); g.Quality != c.q || math.Abs(g.End-c.end) > 1 {
+			t.Errorf("%s: %s do %.0f, očekivano %s do %.0f", c.name, g.Quality, g.End, c.q, c.end)
+		}
 	}
 }

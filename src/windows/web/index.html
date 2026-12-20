@@ -32,9 +32,14 @@
       <div class="left">
         <div id="many" class="many" hidden>
           <header><h1 id="manyTitle"></h1><button type="button" id="manyClear" class="link2">Remove all</button></header>
+          <div id="limHere"><div id="lim" class="lim">
+            <label for="limit">Max size per video</label><input id="limit" inputmode="numeric" maxlength="6" placeholder="Any" autocomplete="off"><span>MB</span>
+            <label id="fitBox" class="fit" hidden>If it's bigger <select id="fit"><option value="quality">lower the quality</option><option value="length">shorten the video</option></select></label>
+          </div></div>
           <div id="picks" class="picks"></div>
         </div>
         <div id="one">
+        <header id="editBar" class="editBar" hidden><button type="button" id="back" class="small"></button><button type="button" id="asGroup" class="link2">Same as the group</button></header>
         <div id="pic" class="pic">
           <div class="whole"></div><div class="bars" aria-hidden="true"></div>
           <span id="time" class="time"></span>
@@ -57,6 +62,7 @@
         <div id="modes" class="seg big" role="radiogroup" aria-label="What to download"></div>
         <fieldset id="fbox"><legend>Format</legend><div id="formats" class="seg"></div></fieldset>
         <fieldset id="qbox"><legend>Quality</legend><div id="qualities" class="grid"></div></fieldset>
+        <div id="limPanel"></div>
         <p id="hint" class="hint"></p>
         <div class="folder"><label for="folder">Save to</label><select id="folder"></select></div>
         <button id="go" class="go"><span id="goText"></span><small id="goSize"></small></button>

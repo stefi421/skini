@@ -82,12 +82,12 @@ func (a *App) ffmpeg(ctx context.Context, args []string, onTime func(float64)) e
 func (a *App) cutLocal(ctx context.Context, j *Job, src, dir string, end float64) error {
 	a.set(j, func() { j.State, j.Speed, j.ETA = "obradjuje", 0, 0; j.Progress = math.Max(j.Progress, 0.97) })
 	ext := strings.ToLower(filepath.Ext(src))
-	same := (j.choice.Format == "m4a" && ext == ".m4a") || (j.choice.Format == "opus" && in(ext, ".webm", ".opus"))
-	out := "." + j.choice.Format
+	same := (j.plan.Format == "m4a" && ext == ".m4a") || (j.plan.Format == "opus" && in(ext, ".webm", ".opus"))
+	out := "." + j.plan.Format
 	if j.Mode == "video" {
 		out = ext // webm ume da završi kao mkv
 	}
-	return a.ffmpeg(ctx, cutArgs([]string{src}, j.Mode, j.choice, end, same, filepath.Join(dir, "klip"+out)), nil)
+	return a.ffmpeg(ctx, cutArgs([]string{src}, j.Mode, j.plan, end, same, filepath.Join(dir, "klip"+out)), nil)
 }
 
 type source struct {
@@ -136,8 +136,8 @@ func (a *App) section(ctx context.Context, j *Job, infoFile string, pick []strin
 	defer srv.Close()
 
 	codec := v.Parts[len(v.Parts)-1].ACodec
-	same := (j.choice.Format == "m4a" && strings.HasPrefix(codec, "mp4a")) || (j.choice.Format == "opus" && codec == "opus")
-	length := j.choice.End - j.choice.Start
+	same := (j.plan.Format == "m4a" && strings.HasPrefix(codec, "mp4a")) || (j.plan.Format == "opus" && codec == "opus")
+	length := j.plan.End - j.plan.Start
 	m := &meter{total: length}
 	var at atomic.Uint64
 	done := make(chan struct{})
@@ -168,7 +168,7 @@ func (a *App) section(ctx context.Context, j *Job, infoFile string, pick []strin
 			})
 		}
 	}()
-	return a.ffmpeg(ctx, cutArgs(inputs, j.Mode, j.choice, end, same, filepath.Join(dir, "klip."+j.choice.Format)), func(t float64) { at.Store(math.Float64bits(t)) })
+	return a.ffmpeg(ctx, cutArgs(inputs, j.Mode, j.plan, end, same, filepath.Join(dir, "klip."+j.plan.Format)), func(t float64) { at.Store(math.Float64bits(t)) })
 }
 
 // ranged čita udaljeni fajl u komadima i predaje ga ffmpeg-u kao običan fajl sa premotavanjem.
