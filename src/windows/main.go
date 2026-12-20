@@ -1,4 +1,4 @@
-// Skini: mala lokalna aplikacija za preuzimanje YouTube klipova i zvuka.
+// Skini: mala lokalna aplikacija za preuzimanje klipova i zvuka sa YouTube-a, TikToka, Instagrama i Facebooka.
 package main
 
 import (
@@ -225,6 +225,7 @@ func (a *App) routes(port int, phoneKey string) http.Handler {
 		}
 		reply(w, quickTitle(r.Context(), id))
 	})
+	api("GET /api/thumb", a.thumb)
 	api("GET /api/info", func(w http.ResponseWriter, r *http.Request) {
 		id, err := videoID(r.URL.Query().Get("url"))
 		if err != nil {

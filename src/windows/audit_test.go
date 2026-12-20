@@ -22,7 +22,7 @@ func TestLinks(t *testing.T) {
 	}
 }
 func TestNames(t *testing.T) {
-	for in, want := range map[string]string{"CON": "CON_", "nul.": "nul_", "com1.txt": "com1.txt_", "...": "YouTube video", "a/b\\c:d": "a b c d", "🎮 Šta? 100%": "🎮 Šta 100%"} {
+	for in, want := range map[string]string{"CON": "CON_", "nul.": "nul_", "com1.txt": "com1.txt_", "...": "Video", "a/b\\c:d": "a b c d", "🎮 Šta? 100%": "🎮 Šta 100%"} {
 		if g := cleanName(in); g != want {
 			t.Errorf("%q -> %q, ocekivano %q", in, g, want)
 		}
@@ -49,7 +49,7 @@ func TestQuality(t *testing.T) {
 	}
 }
 func TestExplain(t *testing.T) {
-	for in, want := range map[string]string{"ERROR: unable to download video data: HTTP Error 403: Forbidden": "YouTube refused", "ERROR: [youtube] x: Video unavailable": "This video isn't available", "ERROR: [youtube] a: Requested format is not available": "Download failed"} {
+	for in, want := range map[string]string{"ERROR: unable to download video data: HTTP Error 403: Forbidden": "The site refused", "ERROR: [Instagram] C1: Requested content is not available, rate-limit reached or login required": "This post isn't public", "ERROR: [youtube] x: Video unavailable": "This video isn't available", "ERROR: [youtube] a: Requested format is not available": "Download failed"} {
 		if g := explain(in, os.ErrInvalid).Error(); len(g) < len(want) || g[:len(want)] != want {
 			t.Error(in, g)
 		}
@@ -132,6 +132,31 @@ func TestFitChoice(t *testing.T) {
 		c.edit(&x)
 		if g := e.fitChoice(c.mode, x, c.below); g.Quality != c.q || math.Abs(g.End-c.end) > 1 {
 			t.Errorf("%s: %s do %.0f, očekivano %s do %.0f", c.name, g.Quality, g.End, c.q, c.end)
+		}
+	}
+}
+
+func TestOtherSites(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://www.tiktok.com/@renvo/video/7312345678901234567?is_from_webapp=1&sender_device=pc": "https://www.tiktok.com/@renvo/video/7312345678901234567",
+		"tiktok.com/@renvo/video/7312345678901234567/":                                              "https://www.tiktok.com/@renvo/video/7312345678901234567",
+		"https://vm.tiktok.com/ZMabcdEF/":                                                           "https://vm.tiktok.com/ZMabcdEF",
+		"https://www.instagram.com/reel/C1a2B3c4D5e/?igsh=MWx2eXo=":                                 "https://www.instagram.com/reel/C1a2B3c4D5e",
+		"https://instagram.com/renvo/reel/C1a2B3c4D5e/":                                             "https://www.instagram.com/reel/C1a2B3c4D5e",
+		"https://www.instagram.com/p/C1a2B3c4D5e/":                                                  "https://www.instagram.com/p/C1a2B3c4D5e",
+		"https://m.facebook.com/watch/?v=123456789&mibextid=abc":                                    "https://www.facebook.com/watch?v=123456789",
+		"https://www.facebook.com/renvo/videos/987654321/":                                          "https://www.facebook.com/renvo/videos/987654321",
+		"https://www.facebook.com/share/v/1AbCdEf/":                                                 "https://www.facebook.com/share/v/1AbCdEf",
+		"https://fb.watch/abcDEF123/":                                                               "https://fb.watch/abcDEF123",
+		"https://youtu.be/dQw4w9WgXcQ":                                                              "dQw4w9WgXcQ",
+	} {
+		if got, err := videoID(in); err != nil || got != want {
+			t.Errorf("%s: %q %v", in, got, err)
+		}
+	}
+	for _, bad := range []string{"https://www.tiktok.com/@renvo", "https://www.instagram.com/renvo/", "https://www.facebook.com/watch/", "https://www.facebook.com/", "https://tiktok.com.evil.io/@a/video/1", "javascript:alert(1)//tiktok.com/@a/video/1", "file:///C:/x", "https://vm.tiktok.com/"} {
+		if got, err := videoID(bad); err == nil {
+			t.Errorf("prošao %s: %s", bad, got)
 		}
 	}
 }

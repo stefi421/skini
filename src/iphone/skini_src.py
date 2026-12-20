@@ -119,7 +119,51 @@ class Cancelled(Exception):
     pass
 
 
-BAD_LINK = "That isn't a YouTube link. Paste a video link, such as youtube.com/watch?v=…"
+BAD_LINK = "That link isn't from YouTube, TikTok, Instagram or Facebook. Copy the video's link and paste it here."
+NO_VIDEO = "There's no video in that link. Open the video and copy its link."
+
+
+def other_site(u, host):
+    """TikTok, Instagram i Facebook: ključ je sređen link bez dodataka za praćenje (isto kao na Windowsu)."""
+    for p in ("m.", "web.", "mobile.", "mbasic."):
+        host = host.removeprefix(p)
+    seg, path, query = u.path.strip("/").split("/"), urllib.parse.quote(u.path, safe="/%@:+!$&'()*,;=~-._").rstrip("/"), ""
+    if host == "tiktok.com":
+        host = "www.tiktok.com"
+        if "/video/" not in u.path and "/photo/" not in u.path and seg[0] != "t":
+            raise Problem(NO_VIDEO)
+    elif host in ("vm.tiktok.com", "vt.tiktok.com"):
+        if not path:
+            raise Problem(NO_VIDEO)
+    elif host == "instagram.com":
+        host = "www.instagram.com"
+        if not (len(seg) >= 2 and seg[0] in ("p", "reel", "reels", "tv", "share")):
+            if len(seg) >= 3 and seg[1] in ("p", "reel", "tv"):
+                path = "/" + "/".join(seg[1:3])
+            else:
+                raise Problem(NO_VIDEO)
+    elif host in ("facebook.com", "fb.com", "fb.watch"):
+        if host != "fb.watch":
+            host = "www.facebook.com"
+        q = urllib.parse.parse_qs(u.query)
+        keep = {k: q[k][0] for k in ("id", "story_fbid", "v") if q.get(k, [""])[0]}
+        query = "?" + urllib.parse.urlencode(keep) if keep else ""
+        if not path or (path == "/watch" and not query):
+            raise Problem(NO_VIDEO)
+    else:
+        raise Problem(BAD_LINK)
+    key = "https://" + host + path + query
+    if len(key) > 400:
+        raise Problem(BAD_LINK)
+    return key
+
+
+def is_yt(vid):
+    return bool(re.fullmatch(r"[\w-]{11}", vid, re.ASCII))
+
+
+def watch(vid):
+    return "https://www.youtube.com/watch?v=" + vid if is_yt(vid) else vid
 
 
 def video_id(raw):
@@ -131,6 +175,8 @@ def video_id(raw):
         host = (u.hostname or "").lower().removeprefix("www.")
     except ValueError:
         raise Problem(BAD_LINK) from None
+    if u.scheme.lower() not in ("http", "https"):
+        raise Problem(BAD_LINK)
     parts, q = u.path.strip("/").split("/"), urllib.parse.parse_qs(u.query)
     if host == "youtu.be":
         vid = parts[0]
@@ -141,24 +187,30 @@ def video_id(raw):
         if not vid and "list" in q:
             raise Problem("That link is a whole playlist. Open one video from it and paste that link.")
     else:
-        raise Problem(BAD_LINK)
+        return other_site(u, host)
     if not re.fullmatch(r"[\w-]{11}", vid, re.ASCII):
         raise Problem("There's no video in that link. Open the video on YouTube and copy its link.")
     return vid
 
 
 ERRORS = (
+    ("login required", "This post isn't public, or the site wants a sign-in for it. Only public videos can be downloaded."),
+    ("use --cookies", "This post isn't public, or the site wants a sign-in for it. Only public videos can be downloaded."),
+    ("logged-in", "This post isn't public, or the site wants a sign-in for it. Only public videos can be downloaded."),
+    ("ip address is blocked", "TikTok is blocking this network right now. Switch between Wi-Fi and mobile data, or try later."),
+    ("unsupported url", "There's no video Skini can download in that link."),
+    ("no video formats", "There's no video in that post. It may be photos only."),
     ("not a bot", "YouTube is asking this network for verification. Switch between Wi-Fi and mobile data, or wait a while."),
     ("http error 429", "YouTube is limiting this network right now. Switch between Wi-Fi and mobile data, or wait a while."),
-    ("http error 403", "YouTube refused this download. Try again in a few minutes. If it keeps happening, close and reopen Skini so it can update."),
+    ("http error 403", "The site refused this download. Try again in a few minutes. If it keeps happening, close and reopen Skini so it can update."),
     ("private video", "This video is private, so it can't be downloaded."),
     ("confirm your age", "This video is age-restricted and needs a YouTube sign-in."),
     ("members-only", "This video is for channel members only."),
     ("join this channel", "This video is for channel members only."),
     ("in your country", "This video isn't available in your country."),
     ("drm protected", "This video is protected and can't be downloaded."),
-    ("has been removed", "This video has been removed from YouTube."),
-    ("video unavailable", "This video isn't available. Check that it opens on YouTube."),
+    ("has been removed", "This video has been removed."),
+    ("video unavailable", "This video isn't available. Check that it opens in your browser."),
     ("no space left", "There isn't enough space on your phone."),
     ("libmp3lame", "MP3 isn't available on this phone. Choose M4A instead."),
     ("command not found", "The converter isn't available. Update a-Shell mini in the App Store."),
@@ -206,12 +258,12 @@ def read_info(vid, e):
                 raise Problem(tools["error"])
             time.sleep(0.15)
         with yt_dlp.YoutubeDL(options(format="bv*+ba/b", ignore_no_formats_error=True)) as y:
-            d = y.extract_info("https://www.youtube.com/watch?v=" + vid, download=False)
+            d = y.extract_info(watch(vid), download=False)
             d = json.loads(json.dumps(y.sanitize_info(d, True)))
         if d.get("live_status") in ("is_live", "is_upcoming"):
             raise Problem("This stream is still live or hasn't started. Download it once it ends.")
         if not [f for f in d.get("formats") or [] if is_video(f) or is_audio(f)]:
-            raise Problem("YouTube offers nothing to download for this video right now. Try again later.")
+            raise Problem("There's nothing to download in this one right now. Try again later.")
         e.data = d
     except BaseException as x:
         e.err = explain(x)
@@ -282,7 +334,7 @@ def clock(t, sep=":"):
 
 def clean(s):
     s = " ".join(re.sub(r'[<>:"/\\|?*\x00-\x1f]+', " ", s or "").split())[:110].strip(" .")
-    return s or "YouTube video"
+    return s or "Video"
 
 
 def fit(j, d):
@@ -463,7 +515,7 @@ def choose(j, d):
         return "ba[ext=m4a]/ba[acodec^=mp4a]/ba/b" if c["format"] == "m4a" else "ba/b", ["lang"], None
     fs = phone_formats(d)
     if not fs:
-        raise Problem("YouTube offers no picture for this one. Switch to Audio and download it again.")
+        raise Problem("There's no picture to download in this one. Switch to Audio and download it again.")
     under = [f for f in fs if step(f) <= int(c["quality"])]
     best = max(under, key=lambda f: (step(f), short_side(f))) if under else min(fs, key=lambda f: (step(f), short_side(f)))
     avc = "[vcodec^=avc]" if fs[0]["vcodec"].startswith("avc") else ""
@@ -638,6 +690,8 @@ def api(path, q):
             return {"tools": tools, "jobs": [{k: v for k, v in j.items() if k not in ("choice", "plan", "below", "stop", "file", "order", "running")} for j in jobs]}
     if path == "title":
         vid = video_id(q.get("url"))
+        if not is_yt(vid):
+            return {"id": vid}
         try:
             with fetch("https://www.youtube.com/oembed?format=json&url=" + urllib.parse.quote("https://www.youtube.com/watch?v=" + vid, safe=""), 6) as r:
                 o = json.loads(r.read(1 << 18))
@@ -700,6 +754,26 @@ def api(path, q):
 TYPES = {"html": "text/html; charset=utf-8", "js": "text/javascript; charset=utf-8", "css": "text/css; charset=utf-8", "svg": "image/svg+xml", "woff2": "font/woff2"}
 
 
+def thumb(raw):
+    """Instagram i Facebook ne daju da se njihove slike prikazuju drugde, pa je Skini preuzme sam."""
+    try:
+        vid = video_id(raw)
+        if is_yt(vid):
+            return None
+        e = get_info(vid)
+        e.done.wait(90)
+        src = (e.data or {}).get("thumbnail") or ""
+        if e.err or not src.startswith("https://"):
+            return None
+        with fetch(src, 15) as r:
+            kind = r.headers.get("Content-Type") or ""
+            if not kind.startswith("image/") or "svg" in kind:
+                return None
+            return kind, r.read(4 << 20)
+    except Exception:
+        return None
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
 
@@ -722,8 +796,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if self.command != "GET" or name not in WEB:
                 return self.send(404, "text/plain", b"not found")
             return self.send(200, TYPES[name.rsplit(".", 1)[1]], zlib.decompress(base64.b64decode(WEB[name])))
-        if not secrets.compare_digest(self.headers.get("X-Token", "").encode(), TOKEN.encode()):
+        given = self.headers.get("X-Token") or (urllib.parse.parse_qs(u.query).get("t", [""])[0] if u.path == "/api/thumb" else "")
+        if not secrets.compare_digest(given.encode(), TOKEN.encode()):
             return self.send(403, "text/plain", b"forbidden")
+        if u.path == "/api/thumb":
+            pic = thumb(urllib.parse.parse_qs(u.query).get("id", [""])[0])
+            return self.send(200, pic[0], pic[1]) if pic else self.send(404, "text/plain", b"none")
         code = 200
         try:
             if self.command == "POST":

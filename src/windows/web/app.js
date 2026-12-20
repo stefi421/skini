@@ -21,7 +21,10 @@ const AQ = ["320", "256", "192", "128"];
 // items su klipovi spremni za skidanje; sent znači da su već poslati, pa sledeći link počinje novu grupu.
 let S, folders = [], items = [], sent = false, listId = "", info = null, seq = 0, cut = null, lastClip = "";
 const titles = new Map(); // nazivi klipova koji još čekaju red
-const watch = id => "https://www.youtube.com/watch?v=" + id;
+const isYT = id => /^[\w-]{11}$/.test(id);
+const watch = id => isYT(id) ? "https://www.youtube.com/watch?v=" + id : id;
+// Naziv dok naslov ne stigne
+const label = id => isYT(id) ? "youtu.be/" + id : /tiktok/.test(id) ? "TikTok video" : /instagram/.test(id) ? "Instagram video" : "Facebook video";
 const ICON = {
   video: "M4 6.5A2.5 2.5 0 0 1 6.500 4h11A2.5 2.5 0 0 1 20 6.500v11a2.5 2.5 0 0 1-2.500 2.500h-11A2.5 2.5 0 0 1 4 17.500zM10 8.800v6.400l5.200-3.200z",
   audio: "M4 10v4M8 7v10M12 4v16M16 8v8M20 10.500v3", close: "M6 6l12 12M18 6L6 18", folder: "M3.500 7a2 2 0 0 1 2-2h4l2 2.500h7a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z",
@@ -280,10 +283,35 @@ function tint(url) {
   on.style.backgroundImage = url; on.classList.toggle("on", url !== "none"); off.classList.remove("on");
 }
 
-const splitLinks = t => [...new Set(t.split(/[\s,]+/).map(x => x.replace(/^[("'<\[]+|[)"'>\].;]+$/g, "")).filter(x => /youtu\.?be/i.test(x)))];
-const idOf = u => (u.match(/(?:[?&]v=|youtu\.be\/|\/(?:shorts|live|embed|v)\/)([\w-]{11})(?![\w-])/) || [])[1];
+const splitLinks = t => [...new Set(t.split(/[\s,]+/).map(x => x.replace(/^[("'<\[]+|[)"'>\].;]+$/g, "")).filter(x => /youtu\.?be|tiktok\.com|instagram\.com|facebook\.com|fb\.watch|fb\.com/i.test(x)))];
+// Isto pravilo kao u programu: YouTube daje ID, ostali sajtovi sređen link bez dodataka za praćenje.
+function idOf(raw) {
+  let u;
+  try { u = new URL(/:\/\//.test(raw) ? raw : "https://" + raw); } catch { return; }
+  if (!/^https?:$/i.test(u.protocol)) return;
+  let h = u.hostname.toLowerCase().replace(/^www\./, "");
+  if (/(^|\.)(youtube\.com|youtu\.be|youtube-nocookie\.com)$/.test(h)) return (raw.match(/(?:[?&]v=|youtu\.be\/|\/(?:shorts|live|embed|v)\/)([\w-]{11})(?![\w-])/) || [])[1];
+  h = h.replace(/^(m|web|mobile|mbasic)\./, "");
+  const seg = u.pathname.replace(/^\/+|\/+$/g, "").split("/");
+  let path = u.pathname.replace(/\/+$/, ""), q = "";
+  if (h === "tiktok.com") { h = "www.tiktok.com"; if (!/\/(video|photo)\//.test(u.pathname) && seg[0] !== "t") return; }
+  else if (h === "vm.tiktok.com" || h === "vt.tiktok.com") { if (!path) return; }
+  else if (h === "instagram.com") {
+    h = "www.instagram.com";
+    if (!(seg.length >= 2 && ["p", "reel", "reels", "tv", "share"].includes(seg[0]))) {
+      if (seg.length >= 3 && ["p", "reel", "tv"].includes(seg[1])) path = "/" + seg.slice(1, 3).join("/"); else return;
+    }
+  } else if (["facebook.com", "fb.com", "fb.watch"].includes(h)) {
+    if (h !== "fb.watch") h = "www.facebook.com";
+    const k = new URLSearchParams();
+    for (const n of ["id", "story_fbid", "v"]) if (u.searchParams.get(n)) k.set(n, u.searchParams.get(n));
+    if (k.size) q = "?" + k;
+    if (!path || (path === "/watch" && !q)) return;
+  } else return;
+  return "https://" + h + path + q;
+}
 const listOf = u => (u.match(/[?&]list=([\w-]{10,80})/) || [])[1];
-const thumb = id => `https://i.ytimg.com/vi/${id}/mqdefault.jpg`;
+const thumb = id => isYT(id) ? `https://i.ytimg.com/vi/${id}/mqdefault.jpg` : `/api/thumb?id=${encodeURIComponent(id)}&t=${token}`;
 
 // Svaki nalepljen link se dodaje na gomilu, dok se ona ne skine.
 async function add(text) {
@@ -291,7 +319,7 @@ async function add(text) {
   say("");
   const found = splitLinks(text);
   $("url").value = "";
-  if (!found.length) { if (text.trim()) { $("url").value = text.trim().slice(0, 300); say("That isn't a YouTube link. Paste a video link."); } return; }
+  if (!found.length) { if (text.trim()) { $("url").value = text.trim().slice(0, 300); say("That link isn't from YouTube, TikTok, Instagram or Facebook."); } return; }
   if (sent) { items = []; sent = false; }
   const lists = [], had = items.length;
   let bad = false;
@@ -301,7 +329,7 @@ async function add(text) {
     else if (list) lists.push(list);
     else bad = true;
   }
-  if (bad) say("There's no video in that link. Open the video on YouTube and copy its link.");
+  if (bad) say("There's no video in that link. Open the video and copy its link.");
   if (items.length !== had) drawItems();
   for (const l of lists) await addList(l);
 }
@@ -318,7 +346,7 @@ async function addList(id) {
   } catch (e) { say(e.message); }
   drawHint();
 }
-const drawHint = () => $("url").placeholder = items.length && !sent ? "Add another link" : "Paste a YouTube link";
+const drawHint = () => $("url").placeholder = items.length && !sent ? "Add another link" : "Paste a video link";
 function clearAll() { closeEdit(); items = []; sent = false; say(""); $("url").value = ""; drawItems(); }
 
 function drawItems() {
@@ -333,10 +361,10 @@ function drawItems() {
   drawLimit(); drawQualities(); drawInfo(); drawCut();
   for (const x of items) if (!x.title && !x.asked) {
     x.asked = true;
-    api("title?url=" + encodeURIComponent(watch(x.id))).then(t => {
+    api((isYT(x.id) ? "title" : "info") + "?url=" + encodeURIComponent(watch(x.id))).then(t => { // drugi sajtovi nemaju brz naslov
       if (t.title) titles.set(x.id, t.title);
       x.title = t.title || ""; x.channel = t.channel || "";
-      if (x.el) x.el.querySelector("span").textContent = x.title || "youtu.be/" + x.id;
+      if (x.el) x.el.querySelector("span").textContent = x.title || label(x.id);
       if ((edit ? edit.x : items.length === 1 && items[0]) === x && !info && x.title) head(x.title, x.channel);
     }).catch(() => {});
   }
@@ -369,8 +397,8 @@ async function open(x, my) {
 function drawMany() {
   $("manyTitle").textContent = items.length + " videos";
   for (const x of items) if (!x.el) {
-    const el = x.el = make("div", "pick"), img = make("img"), t = make("span", "", x.title || "youtu.be/" + x.id), b = make("button", "rm"), p = make("button", "pic1"), own = make("button", "own", "Adjust");
-    img.src = thumb(x.id); img.alt = ""; img.loading = "lazy";
+    const el = x.el = make("div", "pick"), img = make("img"), t = make("span", "", x.title || label(x.id)), b = make("button", "rm"), p = make("button", "pic1"), own = make("button", "own", "Adjust");
+    img.src = thumb(x.id); img.alt = ""; img.loading = "lazy"; img.onerror = () => img.style.visibility = "hidden";
     b.type = "button"; b.append(icon("close")); b.setAttribute("aria-label", "Remove " + (x.title || "video"));
     b.onclick = () => { items = items.filter(y => y !== x); drawItems(); };
     p.type = own.type = "button"; p.append(img); p.setAttribute("aria-label", "Adjust " + (x.title || "video"));
@@ -405,7 +433,7 @@ document.addEventListener("paste", e => { if (e.target.closest(".cutrow,.lim")) 
 document.addEventListener("dragover", e => e.preventDefault());
 document.addEventListener("drop", e => { e.preventDefault(); const t = e.dataTransfer.getData("text"); if (t) add(t); });
 $("paste").onclick = async () => {
-  try { const {text} = await api("clipboard", {}); text.trim() ? add(text) : say("Nothing copied yet. Copy a link on YouTube, then click again."); }
+  try { const {text} = await api("clipboard", {}); text.trim() ? add(text) : say("Nothing copied yet. Copy a video link, then click again."); }
   catch (e) { say(e.message); }
 };
 $("folder").onchange = async () => {
@@ -494,7 +522,7 @@ function drawJobs(list) {
     let r = rows.get(j.id);
     if (!r) {
       const el = make("article"), img = make("img"), name = make("strong"), st = make("span", "st"), nums = make("div", "nums"), sp = make("span"), eta = make("span"), acts = make("div", "acts"), pct = make("span", "pct"), track = make("div", "line"), bar = make("i");
-      img.src = thumb(j.video); img.alt = "";
+      img.src = thumb(j.video); img.alt = ""; img.onerror = () => img.style.visibility = "hidden";
       nums.append(pct, sp, eta); track.append(bar);
       el.append(img, name, st, nums, acts, track);
       r = {el, name, st, acts, pct, bar, sp, eta}; rows.set(j.id, r);
@@ -504,7 +532,7 @@ function drawJobs(list) {
     const cls = "job " + j.state;
     if (r.el.className !== cls) r.el.className = cls;
     const set = (el, t) => { if (el.textContent !== t) el.textContent = t; }; // ne diraj ono što se nije promenilo
-    set(r.name, j.title || titles.get(j.video) || "youtu.be/" + j.video); r.name.title = r.name.textContent;
+    set(r.name, j.title || titles.get(j.video) || label(j.video)); r.name.title = r.name.textContent;
     set(r.st, status(j));
     set(r.pct, Math.floor(j.progress * 100) + "%");
     set(r.sp, j.speed ? rate(j.speed) : "");
@@ -559,7 +587,7 @@ function phoneMode() {
     const ok = m => FORMATS[m].some(f => f[0] === o[m].format) && (m === "audio" ? AQ : VQ.map(q => q[0])).includes(o[m].quality);
     if (o && FORMATS[o.mode] && ok("video") && ok("audio")) S = {...o, limit: o.limit >= 5 ? o.limit : 0, fit: o.fit === "length" ? "length" : "quality", atOnce: [1, 2, 3].includes(o.atOnce) ? o.atOnce : 2};
   } catch {}
-  $("tip").textContent = LOCAL ? "Copy a link in the YouTube app, then tap Paste. Add as many as you like." : "Your PC downloads it, then you save it here.";
+  $("tip").textContent = LOCAL ? "Copy a video link from YouTube, TikTok, Instagram or Facebook, then tap Paste." : "Your PC downloads it, then you save it here.";
   $("url").inputMode = "url"; $("url").enterKeyHint = "go"; $("url").autocapitalize = "off";
   $("url").blur();
 }

@@ -24,15 +24,17 @@ import (
 
 var idRe = regexp.MustCompile(`^[A-Za-z0-9_-]{11}$`)
 
-// videoID prihvata sve uobičajene oblike YouTube linka i vraća samo ID klipa.
+var errBadLink = errors.New("That link isn't from YouTube, TikTok, Instagram or Facebook. Copy the video's link and paste it here.")
+
+// videoID prihvata sve uobičajene oblike YouTube linka i vraća samo ID klipa; za druge sajtove sređen link.
 func videoID(raw string) (string, error) {
 	raw = strings.TrimSpace(raw)
 	if !strings.Contains(raw, "://") {
 		raw = "https://" + raw
 	}
 	u, err := url.Parse(raw)
-	bad := errors.New("That isn't a YouTube link. Paste a video link, such as youtube.com/watch?v=…")
-	if err != nil {
+	bad := errBadLink
+	if err != nil || !in(strings.ToLower(u.Scheme), "http", "https") {
 		return "", bad
 	}
 	h := strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.")
@@ -49,7 +51,7 @@ func videoID(raw string) (string, error) {
 			return "", errors.New("That link is a whole playlist. Open one video from it and paste that link.")
 		}
 	default:
-		return "", bad
+		return otherSite(u, h)
 	}
 	if !idRe.MatchString(id) {
 		return "", errors.New("There's no video in that link. Open the video on YouTube and copy its link.")
@@ -59,6 +61,9 @@ func videoID(raw string) (string, error) {
 
 func quickTitle(ctx context.Context, id string) map[string]string {
 	out := map[string]string{"id": id}
+	if !isYT(id) {
+		return out // naslov stiže sa ostalim podacima
+	}
 	ctx, c := context.WithTimeout(ctx, 6*time.Second)
 	defer c()
 	req, _ := http.NewRequestWithContext(ctx, "GET", "https://www.youtube.com/oembed?format=json&url="+url.QueryEscape(watch(id)), nil)
@@ -75,7 +80,12 @@ func quickTitle(ctx context.Context, id string) map[string]string {
 	return out
 }
 
-func watch(id string) string { return "https://www.youtube.com/watch?v=" + id }
+func watch(id string) string {
+	if !isYT(id) {
+		return id
+	}
+	return "https://www.youtube.com/watch?v=" + id
+}
 
 type format struct {
 	VCodec string  `json:"vcodec"`
@@ -90,12 +100,13 @@ type format struct {
 	TBR    float64 `json:"tbr"`
 }
 type videoInfo struct {
-	ID       string   `json:"id"`
-	Title    string   `json:"title"`
-	Channel  string   `json:"channel"`
-	Duration float64  `json:"duration"`
-	Live     string   `json:"live_status"`
-	Formats  []format `json:"formats"`
+	ID        string   `json:"id"`
+	Title     string   `json:"title"`
+	Channel   string   `json:"channel"`
+	Duration  float64  `json:"duration"`
+	Thumbnail string   `json:"thumbnail"`
+	Live      string   `json:"live_status"`
+	Formats   []format `json:"formats"`
 }
 type infoEntry struct {
 	done chan struct{}
@@ -257,21 +268,21 @@ func (a *App) info(id string) *infoEntry {
 		cmd.Stdout, cmd.Stderr = &out, &errb
 		if err := runKillable(ctx, cmd); err != nil {
 			if ctx.Err() != nil {
-				e.err = errors.New("YouTube isn't responding. Check your internet connection and try again.")
+				e.err = errors.New("The site isn't responding. Check your internet connection and try again.")
 			} else {
 				e.raw, e.err = errb.String(), explain(errb.String(), err)
 			}
 			return
 		}
 		if err := json.Unmarshal(out.Bytes(), &e.v); err != nil {
-			e.err = errors.New("YouTube sent an unreadable response. Try again.")
+			e.err = errors.New("The site sent an unreadable response. Try again.")
 			return
 		}
 		if in(e.v.Live, "is_live", "is_upcoming") {
 			e.err = errors.New("This stream is still live or hasn't started. Download it once it ends.")
 			return
 		}
-		e.file = filepath.Join(a.dir, "info", id+".json")
+		e.file = filepath.Join(a.dir, "info", fileKey(id)+".json")
 		if err := os.WriteFile(e.file, out.Bytes(), 0o600); err != nil {
 			e.err = err
 		}
@@ -301,17 +312,23 @@ func explain(text string, err error) error {
 		t = strings.ToLower(text)
 	}
 	for _, p := range [][2]string{
+		{"login required", "This post isn't public, or the site wants a sign-in for it. Only public videos can be downloaded."},
+		{"use --cookies", "This post isn't public, or the site wants a sign-in for it. Only public videos can be downloaded."},
+		{"logged-in", "This post isn't public, or the site wants a sign-in for it. Only public videos can be downloaded."},
+		{"ip address is blocked", "TikTok is blocking this network right now. Try again later or on another network."},
+		{"unsupported url", "There's no video Skini can download in that link."},
+		{"no video formats", "There's no video in that post. It may be photos only."},
 		{"not a bot", "YouTube is asking this network for verification. Wait a while, then try again."},
 		{"http error 429", "YouTube is limiting this network right now. Wait a while, then try again."},
-		{"http error 403", "YouTube refused this download. Try again in a few minutes. If it keeps happening, restart Skini so it can update."},
+		{"http error 403", "The site refused this download. Try again in a few minutes. If it keeps happening, restart Skini so it can update."},
 		{"private video", "This video is private, so it can't be downloaded."},
 		{"confirm your age", "This video is age-restricted and needs a YouTube sign-in."},
 		{"members-only", "This video is for channel members only."},
 		{"join this channel", "This video is for channel members only."},
 		{"in your country", "This video isn't available in your country."},
 		{"drm protected", "This video is protected and can't be downloaded."},
-		{"has been removed", "This video has been removed from YouTube."},
-		{"video unavailable", "This video isn't available. Check that it opens on YouTube."},
+		{"has been removed", "This video has been removed."},
+		{"video unavailable", "This video isn't available. Check that it opens in your browser."},
 		{"no space left", "There isn't enough disk space."},
 		{"not enough space", "There isn't enough disk space."},
 		{"permission denied", "Skini can't save to that folder. Choose another one."},
@@ -471,7 +488,7 @@ func cleanName(s string) string {
 		s = string(r[:110])
 	}
 	if s = strings.Trim(s, " ."); s == "" {
-		s = "YouTube video"
+		s = "Video"
 	}
 	if reserved.MatchString(s) { // Windows ne dozvoljava ova imena
 		s += "_"
@@ -587,7 +604,7 @@ func (a *App) attempt(ctx context.Context, j *Job) (string, error) {
 	label := ""
 	if j.Mode == "video" {
 		if !slices.ContainsFunc(e.v.Formats, format.video) {
-			return "", errors.New("YouTube offers no picture for this one. Switch to Audio and download it again.")
+			return "", errors.New("There's no picture to download in this one. Switch to Audio and download it again.")
 		}
 		args, label = a.videoArgs(c, e.v, j.Phone)
 	}
